@@ -14,7 +14,8 @@ Five desktop IDEs share an open-source platform. Each edition has its own launch
 
 ## Start the IDE
 
-On Apple Silicon, use macOS 15 or later for Rust. The other editions require macOS 13 or later.
+The Apple Silicon packages are experimental. We have checked their contents but have not run them on a Mac.
+Use macOS 15 or later for Rust. The other editions require macOS 13 or later.
 
 1. Download one archive and verify its SHA-256 digest. Extract the entire archive.
 2. On Linux, run the matching program in `bin`. On Windows, open the matching `.exe` in `bin`.
@@ -29,7 +30,8 @@ The editor connects to rust-analyzer. The **Cargo** menu builds, runs, tests, fo
 
 ### C and C++
 
-Install a compiler. Open the folder with `CMakeLists.txt`, or use **Find Action → New CMake Project**.
+Install a compiler. For MSVC on Windows, start the IDE from an x64 developer shell.
+Open the folder with `CMakeLists.txt`, or use **Find Action → New CMake Project**.
 The **CMake** menu configures the build, runs targets and starts CTest.
 The package includes clangd, clang-format, CMake, CTest and Ninja.
 
@@ -79,8 +81,9 @@ xvfb-run -a python build/highplant/tests/integration.py \
 ```
 
 Omit `--unpacked` to create an archive.
-The [release workflow](.github/workflows/highplant.yml) starts each package on its target OS.
-The Linux tests open isolated example projects and use the actual editor, build tools and debugger.
+The [release workflow](.github/workflows/highplant.yml) downloads the archives and checks their SHA-256 digests.
+On Windows and Linux, it opens projects in all five editors. It builds, tests and debugs Rust, C and C++ examples.
+For macOS, it checks the application metadata, the ARM64 binaries and the minimum OS versions on Linux.
 
 ## Source and licenses
 

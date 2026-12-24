@@ -145,12 +145,27 @@ def layout(source, home, edition, target_os, arch):
                "-Dhighplant.edition=" + edition, "-Dhighplant.version=" + VERSION,
                "-Dide.no.platform.update=true", "-Dide.native.launcher=true"])
   skip = {"Kotlin", "compose-ide-plugin", "android-gradle-declarative-lang-ide"} if edition not in ("kotlin", "python") else set()
+  if edition in NATIVE:
+    skip.update({"gradle-plugin", "gradle-java-plugin", "android-gradle-dsl", "maven-plugin", "Groovy",
+                 "groovy-live-templates", "groovy-scripting", "eclipse", "javaFX", "junit", "testng"})
   excluded = tuple("plugins/" + s + "/" for s in skip)
   removed = {row["name"] for row in info["layout"] if any(p.startswith(excluded) for p in row.get("classPath", []))}
   if "Kotlin" in skip:
     removed.update(["com.intellij.modules.kotlin", "com.intellij.modules.compose"])
+  if "gradle-java-plugin" in skip:
+    removed.update(["com.intellij.modules.gradle.java", "org.jetbrains.plugins.gradle.java"])
+  # The universal ZIP lists the aliases of its Linux build.
+  removed.update(module for module in info["modules"] if module.startswith(("com.intellij.modules.os.", "com.intellij.modules.arch.")))
+  aliases = {
+    "linux": ["os.linux", "os.unix", "os.xwindow"],
+    "mac": ["os.mac", "os.unix"],
+    "win": ["os.windows"],
+  }[system]
+  aliases.append("arch.arm64" if arch == "aarch64" else "arch.x86_64")
+  markers = ["com.intellij.modules." + suffix for suffix in aliases]
   info["layout"] = [row for row in info["layout"] if row["name"] not in removed]
-  info["modules"] = [module for module in info["modules"] if module not in removed]
+  info["layout"].extend({"name": marker, "kind": "pluginAlias"} for marker in markers)
+  info["modules"] = sorted((set(info["modules"]) - removed).union(markers))
   info["bundledPlugins"] = [p for p in info["bundledPlugins"] if p not in removed]
   if edition in NATIVE:
     for module in ["debug", "jsonrpc.debug"]:

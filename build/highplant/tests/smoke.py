@@ -75,6 +75,13 @@ def smoke(root, edition):
     assert (home / f"bin/{name}.png").is_file()
   launch, = metadata["launch"]
   assert launch["os"] == ("Windows" if windows else "macOS" if mac else "Linux")
+  assert launch["arch"] == ("aarch64" if mac else "amd64")
+  markers = {"os.windows"} if windows else {"os.mac", "os.unix"} if mac else {"os.linux", "os.xwindow", "os.unix"}
+  markers.add("arch.arm64" if mac else "arch.x86_64")
+  markers = {"com.intellij.modules." + key for key in markers}
+  aliases = [entry["name"] for entry in metadata["layout"] if entry["kind"] == "pluginAlias"]
+  for names in (metadata["modules"], aliases):
+    assert {key for key in names if key.startswith(("com.intellij.modules.os.", "com.intellij.modules.arch."))} == markers
   if launch["os"] == "Linux":
     assert launch["startupWmClass"] == "jetbrains-" + name
   for field in ("launcherPath", "javaExecutablePath", "vmOptionsFilePath"):
@@ -85,6 +92,9 @@ def smoke(root, edition):
   assert ("org.jetbrains.kotlin" in bundled) == (edition == "kotlin")
   assert ("PythonCore" in bundled) == (edition == "python")
   assert ("io.highplant." + edition in bundled) == (edition in ("rust", "cpp"))
+  for plugin, folder in (("com.intellij.gradle", "gradle-plugin"), ("org.jetbrains.idea.maven", "maven-plugin")):
+    assert (plugin in bundled) == (edition in ("java", "kotlin"))
+    assert (home / "plugins" / folder).is_dir() == (plugin in bundled)
   assert not (home / "plugins/probe").exists()
   customization = "intellij.pycharm.community.jar" if edition == "python" else "intellij.idea.community.customization.jar"
   with zipfile.ZipFile(home / "lib" / customization) as jar:

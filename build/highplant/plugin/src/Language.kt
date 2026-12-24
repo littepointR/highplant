@@ -23,6 +23,7 @@ import org.eclipse.lsp4j.ConfigurationItem
 import org.eclipse.lsp4j.ProgressParams
 import org.eclipse.lsp4j.TextDocumentPositionParams
 import org.eclipse.lsp4j.WorkDoneProgressBegin
+import org.eclipse.lsp4j.WorkDoneProgressEnd
 import org.eclipse.lsp4j.jsonrpc.services.JsonRequest
 import org.eclipse.lsp4j.services.LanguageServer
 import org.jetbrains.annotations.PropertyKey
@@ -97,12 +98,19 @@ internal class NativeServer(project: Project, val root: Path, vararg directories
     if (!rust) return super.createLsp4jClient(handler)
     return super.createLsp4jClient(object : LspServerNotificationsHandler by handler {
       override fun notifyProgress(params: ProgressParams) {
-        // rust-analyzer reuses the token. A late cancel can stop the next check.
-        val start = params.value.left as? WorkDoneProgressBegin
-        if (start != null && params.token.left?.startsWith("rust-analyzer/flycheck/") == true) {
-          start.cancellable = false
+        val token = params.token.left
+        val priming = token == "rustAnalyzer/cachePriming"
+        val phase = params.value.left
+        // rust-analyzer reuses these tokens. A late cancel can stop the next task.
+        if (phase is WorkDoneProgressBegin && (priming || token?.startsWith("rust-analyzer/flycheck/") == true)) {
+          phase.cancellable = false
         }
         handler.notifyProgress(params)
+        if (priming && phase is WorkDoneProgressEnd && !lspServerListener.closing) {
+          // Cargo can change the crate graph and invalidate the first requests while rust-analyzer builds its caches.
+          handler.refreshInlayHints()
+          handler.refreshSemanticTokens()
+        }
       }
     })
   }

@@ -24,6 +24,8 @@ internal class RustColorSettings : ColorSettingsPage {
     struct <type>Timer</type><<parameter>T</parameter>> { <field>value</field>: <parameter>T</parameter> }
     trait <trait>Reset</trait> { fn <function>reset</function>(&mut self); }
     const <constant>HZ</constant>: <type>u32</type> = 1_000;
+    <inactive>#[cfg(feature = "logging")]
+    fn log_event() {}</inactive>
 
     fn <function>start</function><<lifetime>'a</lifetime>>(timer: &<lifetime>'a</lifetime> mut <type>Timer</type><<type>u32</type>>) {
         let mut <mutable>mode</mutable> = <enum>Mode</enum>::<variant>Idle</variant>;

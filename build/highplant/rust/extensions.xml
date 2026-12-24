@@ -4,14 +4,24 @@
                        bundle="messages.Highplant" key="settings.rust"/>
   <fileType name="Rust" implementationClass="io.highplant.rust.RustFileType" fieldName="INSTANCE"
             language="Rust" extensions="rs"/>
+  <fileIconProvider implementation="io.highplant.CargoFileIcons"/>
   <lang.parserDefinition language="Rust" implementationClass="io.highplant.rust.RustParserDefinition"/>
   <lang.syntaxHighlighterFactory language="Rust" implementationClass="io.highplant.rust.RustHighlighterFactory"/>
   <lang.commenter language="Rust" implementationClass="io.highplant.rust.RustCommenter"/>
   <lang.braceMatcher language="Rust" implementationClass="io.highplant.rust.RustBraces"/>
   <lang.psiStructureViewFactory language="Rust" implementationClass="io.highplant.rust.RustStructure"/>
+  <codeInsight.lineMarkerProvider language="Rust" implementationClass="io.highplant.rust.RustFeatureMarker"/>
+  <annotator language="Rust" implementationClass="io.highplant.rust.RustSyntaxColors"/>
+  <annotator language="Rust" implementationClass="io.highplant.rust.RustInactiveCode"/>
+  <internalHighlightingLayerSupplier implementation="io.highplant.rust.RustInactiveLayer"/>
   <additionalTextAttributes scheme="Default" file="colorSchemes/RustDefault.xml"/>
   <additionalTextAttributes scheme="Darcula" file="colorSchemes/RustDarcula.xml"/>
   <colorSettingsPage implementation="io.highplant.rust.RustColorSettings"/>
+  <intentionAction>
+    <language>Rust</language>
+    <className>io.highplant.rust.RustExpandMacro</className>
+    <categoryKey>settings.rust</categoryKey>
+  </intentionAction>
   <intentionAction>
     <language>Rust</language>
     <className>io.highplant.rust.RustUseShorthand</className>

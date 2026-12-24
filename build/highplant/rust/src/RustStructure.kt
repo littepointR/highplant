@@ -23,14 +23,18 @@ import javax.swing.Icon
 
 internal class RustItem(node: ASTNode) : ASTWrapperPsiElement(node) {
   companion object {
+    private val IDENTIFIERS = TokenSet.create(IDENTIFIER)
     val TYPES = TokenSet.create(FUNCTION, STRUCT_ITEM, TRAIT_ITEM, IMPL_ITEM, ENUM_ITEM, ENUM_VARIANT, MOD_ITEM,
                                 MOD_DECL_ITEM, TYPE_ALIAS, TRAIT_ALIAS, NAMED_FIELD_DECL, CONSTANT, MACRO, MACRO_2)
   }
 
-  override fun getTextOffset() = node.findChildByType(IDENTIFIER)?.startOffset ?: super.getTextOffset()
+  private val nameElement: ASTNode?
+    get() = if (node.elementType == MACRO) node.getChildren(IDENTIFIERS).lastOrNull() else node.findChildByType(IDENTIFIER)
+
+  override fun getTextOffset() = nameElement?.startOffset ?: super.getTextOffset()
 
   fun label(): String {
-    val name = node.findChildByType(IDENTIFIER)?.text
+    val name = nameElement?.text
     if (node.elementType == IMPL_ITEM) {
       val first = node.findChildByType(IMPL)?.startOffsetInParent ?: 0
       val last = node.findChildByType(MEMBERS)?.startOffsetInParent ?: textLength

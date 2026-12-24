@@ -89,7 +89,10 @@ internal class NativeConfiguration(project: Project, factory: ConfigurationFacto
     val task = if (executor.id == DefaultDebugExecutor.EXECUTOR_ID) Task.DEBUG else Task.RUN
     return RunProfileState { _, _ ->
       val selected = FileEditorManager.getInstance(project).selectedFiles.firstOrNull { it.isInLocalFileSystem }
-      prepareTask(project, BuildPlan(Path.of(path), selected?.toNioPath(), settings, task), name)
+      val source = selected?.toNioPath()
+      val root = if (rust) project.service<CargoProject>().executionRoot(source) ?: throw ExecutionException(Text.msg("cargo.unlinked"))
+                 else Path.of(path)
+      prepareTask(project, BuildPlan(root, source, settings, task), name)
     }
   }
 }
@@ -114,22 +117,30 @@ internal class NativeProject : ProjectActivity {
     val root = project.basePath?.let { Path.of(it) } ?: return
     if (!TrustedProjects.isProjectTrusted(project)) return
     val manifest = if (rust) "Cargo.toml" else "CMakeLists.txt"
-    if (!withContext(Dispatchers.IO) { Files.isRegularFile(root.resolve(manifest)) }) return
-    if (rust) project.service<CargoProject>().open()
-    val key = "highplant.configured." + System.getProperty("highplant.edition")
+    val found = withContext(Dispatchers.IO) { Files.isRegularFile(root.resolve(manifest)) }
+    if (rust) {
+      val cargo = project.service<CargoProject>()
+      cargo.open(found)
+      if (cargo.projectRoot() == null) return
+    }
+    else if (!found) return
     withContext(Dispatchers.EDT) {
-      if (project.isDisposed) return@withContext
-      val props = PropertiesComponent.getInstance(project)
-      if (props.getBoolean(key)) return@withContext
-      val manager = RunManager.getInstance(project)
-      if (manager.getConfigurationSettingsList(NativeType::class.java).isEmpty()) {
-        val previous = manager.selectedConfiguration
-        val label = Text.msg("workspace.tool") + " · " + project.name
-        val config = manager.createConfiguration(label, NativeType::class.java)
-        manager.addConfiguration(config)
-        if (previous == null) manager.selectedConfiguration = config
-      }
-      props.setValue(key, true)
+      if (!project.isDisposed) ensureRunConfiguration(project)
     }
   }
+}
+
+internal fun ensureRunConfiguration(project: Project) {
+  val key = "highplant.configured." + System.getProperty("highplant.edition")
+  val props = PropertiesComponent.getInstance(project)
+  if (props.getBoolean(key)) return
+  val manager = RunManager.getInstance(project)
+  if (manager.getConfigurationSettingsList(NativeType::class.java).isEmpty()) {
+    val previous = manager.selectedConfiguration
+    val label = Text.msg("workspace.tool") + " · " + project.name
+    val config = manager.createConfiguration(label, NativeType::class.java)
+    manager.addConfiguration(config)
+    if (previous == null) manager.selectedConfiguration = config
+  }
+  props.setValue(key, true)
 }

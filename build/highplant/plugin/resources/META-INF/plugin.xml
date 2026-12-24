@@ -14,7 +14,7 @@
     <configurationType implementation="io.highplant.NativeType"/>
     <programRunner implementation="io.highplant.NativeDebugRunner"/>
     <postStartupActivity implementation="io.highplant.NativeProject"/>
-    <toolWindow id="@TOOL@" anchor="right" icon="AllIcons.Nodes.ModuleGroup"
+    <toolWindow id="@TOOL@" anchor="right" icon="@WINDOW_ICON@"
                 factoryClass="io.highplant.TargetWindow"/>
     <xdebugger.breakpointType implementation="io.highplant.NativeBreakpoint"/>
   </extensions>
@@ -41,8 +41,8 @@
         <keyboard-shortcut keymap="$default" first-keystroke="control alt shift F8"/>
       </action>
       <action id="Highplant.Test" class="io.highplant.TestAction" icon="AllIcons.Actions.RunAll"/>
-      <action id="Highplant.Check" class="io.highplant.CheckAction"/>
-      <action id="Highplant.Format" class="io.highplant.FormatAction"/>
+      <action id="Highplant.Check" class="io.highplant.CheckAction" icon="@CHECK_ICON@"/>
+      <action id="Highplant.Format" class="io.highplant.FormatAction" icon="@FORMAT_ICON@"/>
       <action id="Highplant.Clean" class="io.highplant.CleanAction"/>
       <separator/>
       <action id="Highplant.Options" class="io.highplant.OptionsAction" icon="AllIcons.General.Settings"/>
@@ -52,5 +52,6 @@
       <add-to-group group-id="ProjectViewPopupMenu" anchor="first"/>
       <add-to-group group-id="EditorPopupMenu" anchor="last"/>
     </reference>
+    @RUST_ACTIONS@
   </actions>
 </idea-plugin>

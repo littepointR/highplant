@@ -1,18 +1,28 @@
 // Copyright highplant contributors. Licensed under Apache-2.0.
 package io.highplant
 
+import com.intellij.codeInsight.intention.IntentionAction
 import com.intellij.ide.util.PropertiesComponent
-import com.intellij.openapi.editor.DefaultLanguageHighlighterColors as Colors
+import com.intellij.lang.annotation.AnnotationHolder
+import com.intellij.lang.annotation.HighlightSeverity
+import com.intellij.openapi.components.service
+import com.intellij.openapi.editor.colors.CodeInsightColors
 import com.intellij.openapi.editor.colors.TextAttributesKey
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.TextRange
 import com.intellij.platform.lsp.api.customization.LspCodeActionsSupport
 import com.intellij.platform.lsp.api.customization.LspCustomization
+import com.intellij.platform.lsp.api.customization.LspDiagnosticsSupport
 import com.intellij.platform.lsp.api.customization.LspDocumentHighlightsSupport
 import com.intellij.platform.lsp.api.customization.LspDocumentSymbolSupport
 import com.intellij.platform.lsp.api.customization.LspInlayHintSupport
 import com.intellij.platform.lsp.api.customization.LspRenameSupport
 import com.intellij.platform.lsp.api.customization.LspSemanticTokensSupport
 import com.intellij.psi.PsiFile
+import java.nio.file.Path
+import org.eclipse.lsp4j.Diagnostic
+import org.eclipse.lsp4j.DiagnosticSeverity
+import com.intellij.openapi.editor.DefaultLanguageHighlighterColors as Colors
 
 internal enum class RustHint(val key: String) {
   TYPES("typeHints"),
@@ -31,7 +41,7 @@ internal enum class RustHint(val key: String) {
 
 private const val HINT_LENGTH = 72
 
-internal fun rustOptions(project: Project): Map<String, Any> {
+internal fun rustOptions(project: Project, root: Path): Map<String, Any> {
   val hints = buildMap<String, Any> {
     put("maxLength", HINT_LENGTH)
     for (hint in RustHint.entries) {
@@ -44,7 +54,11 @@ internal fun rustOptions(project: Project): Map<String, Any> {
     }
     put("reborrowHints", mapOf("enable" to if (RustHint.ADJUSTMENTS.enabled(project)) "mutable" else "never"))
   }
-  return mapOf("inlayHints" to hints, "semanticHighlighting" to mapOf("nonStandardTokens" to true))
+  val model = project.service<CargoProject>()
+  val flags = model.features.value.flags(workspace = true, root = root)
+  val cargo = mapOf("features" to flags.names, "noDefaultFeatures" to flags.noDefaults)
+  return mapOf("inlayHints" to hints, "semanticHighlighting" to mapOf("nonStandardTokens" to true),
+               "cargo" to cargo)
 }
 
 internal enum class RustColor(fallback: TextAttributesKey) {
@@ -59,13 +73,29 @@ internal enum class RustColor(fallback: TextAttributesKey) {
   FIELD(Colors.INSTANCE_FIELD),
   MUTABLE(Colors.REASSIGNED_LOCAL_VARIABLE),
   CONSTANT(Colors.CONSTANT),
-  LIFETIME(Colors.PARAMETER);
+  LIFETIME(Colors.PARAMETER),
+  INACTIVE(CodeInsightColors.NOT_USED_ELEMENT_ATTRIBUTES);
 
   val key: TextAttributesKey = TextAttributesKey.createTextAttributesKey("HIGHPLANT_RUST_$name", fallback)
 }
 
 internal object RustFeatures : LspCustomization() {
   private fun supports(file: PsiFile) = file.virtualFile?.let(::language) == "rust"
+
+  override val diagnosticsCustomizer = object : LspDiagnosticsSupport() {
+    override fun createAnnotation(holder: AnnotationHolder, diagnostic: Diagnostic, textRange: TextRange,
+                                  quickFixes: List<IntentionAction>) {
+      if (diagnostic.source != "rust-analyzer" || diagnostic.code?.left != "inactive_code" ||
+          diagnostic.severity != DiagnosticSeverity.Hint || textRange.isEmpty) {
+        super.createAnnotation(holder, diagnostic, textRange, quickFixes)
+        return
+      }
+      val annotation = holder.newAnnotation(HighlightSeverity.INFORMATION, getMessage(diagnostic))
+        .range(textRange).tooltip(getTooltip(diagnostic)).textAttributes(RustColor.INACTIVE.key)
+      for (fix in quickFixes) annotation.withFix(fix)
+      annotation.create()
+    }
+  }
 
   override val renameCustomizer = object : LspRenameSupport() {
     override fun shouldRunRename(psiFile: PsiFile) = supports(psiFile)

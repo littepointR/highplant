@@ -1,0 +1,41 @@
+<actions>
+  <action id="Highplant.ExpandMacro" class="io.highplant.rust.ExpandRustMacroAction">
+    <add-to-group group-id="CodeMenu" anchor="last"/>
+    <add-to-group group-id="Highplant.Menu" anchor="before" relative-to-action="Highplant.Options"/>
+  </action>
+  <action id="Highplant.RefreshCargo" class="io.highplant.RefreshCargoAction" icon="AllIcons.Actions.Refresh"/>
+  <action id="Highplant.Attach" class="io.highplant.AttachCargoAction" icon="AllIcons.General.Add">
+    <add-to-group group-id="Highplant.Menu" anchor="after" relative-to-action="Highplant.Reload"/>
+  </action>
+  <action id="Highplant.Detach" class="io.highplant.DetachCargoAction" icon="AllIcons.General.Remove"/>
+  <action id="Highplant.CargoCommand" class="io.highplant.CargoCommandAction" icon="/icons/cargo.svg">
+    <add-to-group group-id="Highplant.Menu" anchor="before" relative-to-action="Highplant.Build"/>
+  </action>
+  <action id="Highplant.Features" class="io.highplant.CargoFeaturesAction">
+    <add-to-group group-id="Highplant.Menu" anchor="before" relative-to-action="Highplant.Options"/>
+  </action>
+  <group id="Highplant.CargoToolbar">
+    <reference ref="Highplant.RefreshCargo"/>
+    <reference ref="Highplant.Attach"/>
+    <reference ref="Highplant.Detach"/>
+    <separator/>
+    <reference ref="Highplant.CargoCommand"/>
+    <reference ref="Highplant.Check"/>
+    <reference ref="Highplant.Format"/>
+    <separator/>
+    <reference ref="ExpandAll"/>
+    <reference ref="CollapseAll"/>
+    <separator/>
+    <reference ref="Highplant.Options"/>
+  </group>
+  <group id="Highplant.CargoPopup">
+    <reference ref="Highplant.Build"/>
+    <reference ref="Highplant.Run"/>
+    <reference ref="Highplant.Debug"/>
+    <reference ref="Highplant.Test"/>
+    <separator/>
+    <reference ref="Highplant.CargoCommand"/>
+    <reference ref="Highplant.Features"/>
+    <reference ref="Highplant.Detach"/>
+  </group>
+</actions>

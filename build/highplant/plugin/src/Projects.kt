@@ -5,6 +5,7 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.intellij.ide.util.PropertiesComponent
 import com.intellij.openapi.application.PathManager
+import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.util.EnvironmentUtil
@@ -19,13 +20,15 @@ internal data class Settings(
   val args: String = "",
   val build: String = "",
   val configure: String = "",
+  val features: CargoFeatures = CargoFeatures(),
 ) {
   companion object {
     private val keys = listOf("tools", "target", "args", "build", "configure")
     fun load(project: Project): Settings {
       val p = PropertiesComponent.getInstance(project)
       val values = keys.map { p.getValue("highplant.$it", "") }
-      return Settings(values[0], values[1], values[2], values[3], values[4])
+      val features = if (rust) project.service<CargoProject>().features.value else CargoFeatures()
+      return Settings(values[0], values[1], values[2], values[3], values[4], features)
     }
   }
 
@@ -88,6 +91,7 @@ internal data class NativeTarget(
   val packageName: String?,
   val source: Path?,
   val executable: Path? = null,
+  val root: Path? = null,
 ) {
   val runnable: Boolean get() = kind in setOf("bin", "example", "EXECUTABLE")
 }
@@ -98,6 +102,7 @@ internal class BuildPlan(
   val settings: Settings,
   val task: Task,
   private val focus: NativeTarget? = null,
+  private val command: List<String>? = null,
 ) {
   private val dir = settings.buildDir(root)
   val cargo = rust && Files.isRegularFile(root.resolve("Cargo.toml"))
@@ -111,16 +116,31 @@ internal class BuildPlan(
   private val args = ParametersListUtil.parse(settings.args)
   private val rustPrograms = mutableSetOf<Program>()
   private val cargoTargets = mutableListOf<NativeTarget>()
+  var packages: List<CargoPackage> = emptyList()
+    private set
 
   fun commands(): List<List<String>> = when {
     cargo -> rustCommands()
     cmake -> cmakeCommands()
-    task == Task.RELOAD -> error(Text.msg("targets.manifest"))
+    task == Task.RELOAD || command != null -> error(Text.msg("targets.manifest"))
     else -> fileCommands()
   }
 
   private fun rustCommands(): List<List<String>> {
     val cmd = mutableListOf(settings.executable("cargo"))
+    if (command != null) {
+      val beforeArgs = command.takeWhile { it != "--" }
+      cmd.addAll(beforeArgs)
+      if (command.first() in setOf("build", "run", "check", "clippy", "test", "bench", "doc") &&
+          beforeArgs.none { it in setOf("--all-features", "--no-default-features", "--features", "-F") ||
+                            it.startsWith("--features=") || it.startsWith("-F") }) {
+        val pkg = beforeArgs.indexOfFirst { it == "-p" || it == "--package" }
+        val name = if (pkg >= 0) beforeArgs.getOrNull(pkg + 1) else null
+        settings.features.flags(name, "--workspace" in beforeArgs, root).appendTo(cmd)
+      }
+      cmd.addAll(command.drop(beforeArgs.size))
+      return listOf(cmd)
+    }
     when (task) {
       Task.BUILD, Task.DEBUG -> cmd.add("build")
       Task.CHECK -> cmd.add("clippy")
@@ -130,13 +150,18 @@ internal class BuildPlan(
       Task.RUN -> cmd.add("run")
       Task.RELOAD -> cmd.addAll(listOf("metadata", "--offline", "--no-deps", "--format-version", "1"))
     }
-    if (focus != null && task in setOf(Task.BUILD, Task.RUN, Task.DEBUG, Task.TEST)) {
+    if (focus != null && task in setOf(Task.BUILD, Task.RUN, Task.DEBUG, Task.TEST, Task.CHECK)) {
       focus.packageName?.let { cmd.addAll(listOf("--package", it)) }
       if (focus.kind == "lib") cmd.add("--lib")
       else cmd.addAll(listOf("--" + focus.kind, focus.name))
     }
     else if (target.isNotBlank() && task in setOf(Task.BUILD, Task.RUN, Task.DEBUG)) {
       cmd.addAll(listOf("--bin", target))
+    }
+    if (task in setOf(Task.BUILD, Task.CHECK, Task.RUN, Task.DEBUG, Task.TEST)) {
+      val features = settings.features
+      check(features.packages.isNotEmpty() || features.overrides.isEmpty()) { Text.msg("rust.features.unavailable") }
+      features.flags(focus?.packageName, root = root).appendTo(cmd)
     }
     if (task == Task.DEBUG) cmd.add("--message-format=json-render-diagnostics")
     if (task == Task.RUN && args.isNotEmpty()) cmd.addAll(listOf("--") + args)
@@ -231,6 +256,7 @@ internal class BuildPlan(
       return false
     }
     if (task == Task.RELOAD && obj.has("packages")) {
+      packages = CargoPackage.read(obj, root)
       for (pkg in obj.getAsJsonArray("packages").map { it.asJsonObject }) {
         for (item in pkg.getAsJsonArray("targets").map { it.asJsonObject }) {
           val kind = item.getAsJsonArray("kind").firstOrNull()?.asString ?: continue
@@ -239,7 +265,7 @@ internal class BuildPlan(
             "lib", "rlib", "cdylib", "dylib", "staticlib", "proc-macro" -> "lib"
             else -> continue
           }
-          cargoTargets.add(NativeTarget(item["name"].asString, flag, pkg["name"].asString, Path.of(item["src_path"].asString)))
+          cargoTargets.add(NativeTarget(item["name"].asString, flag, pkg["name"].asString, Path.of(item["src_path"].asString), root = root))
         }
       }
       return true

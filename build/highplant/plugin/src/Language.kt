@@ -5,17 +5,25 @@ import com.intellij.DynamicBundle
 import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.openapi.application.PathManager
+import com.intellij.openapi.components.service
+import com.intellij.openapi.project.BaseProjectDirectories.Companion.getBaseDirectories
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.SystemInfo
+import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.lsp.api.Lsp4jClient
+import com.intellij.platform.lsp.api.LspClientDescriptor
 import com.intellij.platform.lsp.api.LspIntegrationProvider
 import com.intellij.platform.lsp.api.LspServerNotificationsHandler
-import com.intellij.platform.lsp.api.ProjectWideLspClientDescriptor
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
+import org.eclipse.lsp4j.ConfigurationItem
 import org.eclipse.lsp4j.ProgressParams
+import org.eclipse.lsp4j.TextDocumentPositionParams
 import org.eclipse.lsp4j.WorkDoneProgressBegin
+import org.eclipse.lsp4j.jsonrpc.services.JsonRequest
+import org.eclipse.lsp4j.services.LanguageServer
 import org.jetbrains.annotations.PropertyKey
 
 internal object Text : DynamicBundle(Text::class.java, "messages.Highplant") {
@@ -39,21 +47,42 @@ internal fun language(file: VirtualFile): String? {
 
 class NativeLanguage : LspIntegrationProvider {
   override fun fileOpened(project: Project, file: VirtualFile, clientStarter: LspIntegrationProvider.LspClientStarter) {
-    if (project.basePath != null && TrustedProjects.isProjectTrusted(project) && file.isInLocalFileSystem && language(file) != null) {
-      clientStarter.ensureClientStarted(NativeServer(project))
+    val base = project.basePath ?: return
+    if (!TrustedProjects.isProjectTrusted(project) || !file.isInLocalFileSystem || language(file) == null) return
+    if (rust) {
+      val root = project.service<CargoProject>().executionRoot(file.toNioPath()) ?: return
+      val directory = LocalFileSystem.getInstance().findFileByNioFile(root) ?: return
+      clientStarter.ensureClientStarted(NativeServer(project, root, directory))
+    }
+    else {
+      clientStarter.ensureClientStarted(NativeServer(project, Path.of(base), *project.getBaseDirectories().toTypedArray()))
     }
   }
 }
 
-internal class NativeServer(project: Project) :
-  ProjectWideLspClientDescriptor(project, if (rust) "rust-analyzer" else "clangd") {
-  override fun isSupportedFile(file: VirtualFile): Boolean = language(file) != null
+internal data class MacroExpansion(val name: String, val expansion: String)
+
+internal interface RustAnalyzer : LanguageServer {
+  @JsonRequest("rust-analyzer/expandMacro")
+  fun expandMacro(params: TextDocumentPositionParams): CompletableFuture<MacroExpansion?>
+}
+
+internal class NativeServer(project: Project, val root: Path, vararg directories: VirtualFile) :
+  LspClientDescriptor(project, if (rust) "rust-analyzer" else "clangd", *directories) {
+  override fun isSupportedFile(file: VirtualFile): Boolean =
+    language(file) != null && (!rust || file.isInLocalFileSystem && project.service<CargoProject>().executionRoot(file.toNioPath()) == root)
 
   override fun getLanguageId(file: VirtualFile): String = language(file) ?: super.getLanguageId(file)
 
   override val lspCustomization get() = if (rust) RustFeatures else super.lspCustomization
+  override val lsp4jServerClass get() = if (rust) RustAnalyzer::class.java else super.lsp4jServerClass
 
-  override fun createInitializationOptions(): Any? = if (rust) rustOptions(project) else super.createInitializationOptions()
+  override fun createInitializationOptions(): Any? = if (rust) rustOptions(project, root) else super.createInitializationOptions()
+
+  override fun getWorkspaceConfiguration(item: ConfigurationItem): Any? {
+    if (rust && item.section == "rust-analyzer") return rustOptions(project, root)
+    return super.getWorkspaceConfiguration(item)
+  }
 
   override fun createLsp4jClient(handler: LspServerNotificationsHandler): Lsp4jClient {
     if (!rust) return super.createLsp4jClient(handler)
@@ -70,7 +99,6 @@ internal class NativeServer(project: Project) :
   }
 
   override fun createCommandLine(): GeneralCommandLine {
-    val root = Path.of(requireNotNull(project.basePath))
     val paths = Settings.load(project)
     val command = if (rust) {
       GeneralCommandLine(tool("rust-analyzer"))

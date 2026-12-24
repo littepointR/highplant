@@ -105,6 +105,7 @@ internal class RustConfigurable(private val project: Project) : BoundConfigurabl
       group(Text.msg("rust.run")) {
         row(Text.msg("settings.bin")) { cell(target).align(AlignX.FILL) }
         row(Text.msg("settings.args")) { cell(args).align(AlignX.FILL) }
+        row { link(Text.msg("rust.features.configure")) { showCargoFeatures(project) } }
       }
       onApply { update() }
       onReset { resetFields() }

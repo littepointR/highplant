@@ -339,12 +339,20 @@ def write_plugin(home, plugin, edition):
   shutil.copy2(plugin, path)
   files = BASE / "plugin/resources"
   extensions = (BASE / "rust/extensions.xml").read_text() if edition == "rust" else ""
+  actions = ""
+  if edition == "rust":
+    groups = XML.parse(BASE / "rust/actions.xml").getroot()
+    actions = "".join(XML.tostring(item, encoding="unicode") for item in groups)
   with zipfile.ZipFile(path, "a", zipfile.ZIP_DEFLATED) as jar:
     for resource in sorted(files.rglob("*")):
       if resource.is_file():
         content = resource.read_text().replace("@EDITION@", edition).replace("@VERSION@", VERSION)
         content = content.replace("@TOOL@", EDITIONS[edition][2]).replace("@LANG@", EDITIONS[edition][1])
-        jar.writestr(resource.relative_to(files).as_posix(), content.replace("@RUST_EXTENSIONS@", extensions))
+        content = content.replace("@WINDOW_ICON@", "/icons/cargo.svg" if edition == "rust" else "AllIcons.Nodes.ModuleGroup")
+        content = content.replace("@CHECK_ICON@", "/icons/externalLinter.svg" if edition == "rust" else "AllIcons.General.InspectionsOK")
+        content = content.replace("@FORMAT_ICON@", "/icons/cargoFormat.svg" if edition == "rust" else "AllIcons.Actions.ReformatCode")
+        content = content.replace("@RUST_EXTENSIONS@", extensions).replace("@RUST_ACTIONS@", actions)
+        jar.writestr(resource.relative_to(files).as_posix(), content)
     if edition == "rust":
       resources = BASE / "rust/resources"
       for resource in sorted(resources.rglob("*")):
@@ -379,7 +387,8 @@ def add_notices(home, edition):
   if edition == "rust":
     shutil.copy2(BASE / "licenses/IntelliJ-Rust.txt", home / "license")
     changes += [
-      "The Rust parser uses the MIT-licensed IntelliJ Rust grammar. See license/IntelliJ-Rust.txt.",
+      "The grammar, Rust file icons and some Cargo icons come from the MIT-licensed IntelliJ Rust project.",
+      "See license/IntelliJ-Rust.txt.",
       "https://github.com/intellij-rust/intellij-rust/tree/c6657c02bb62075bf7b7ceb84d000f93dda34dc1",
     ]
   if edition == "cpp":

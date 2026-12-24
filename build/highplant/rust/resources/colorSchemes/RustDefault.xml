@@ -66,4 +66,9 @@
       <option name="FONT_TYPE" value="2"/>
     </value>
   </option>
+  <option name="HIGHPLANT_RUST_INACTIVE">
+    <value>
+      <option name="FOREGROUND" value="8A8D98"/>
+    </value>
+  </option>
 </list>

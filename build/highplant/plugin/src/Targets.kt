@@ -43,20 +43,23 @@ internal val TARGET_SELECTION = DataKey.create<StateFlow<NativeTarget?>>("highpl
 internal class TargetWindow : ToolWindowFactory, DumbAware {
   override suspend fun isApplicableAsync(project: Project): Boolean {
     val root = project.basePath ?: return false
+    if (rust) return true
     return withContext(Dispatchers.IO) {
-      Files.isRegularFile(Path.of(root, if (rust) "Cargo.toml" else "CMakeLists.txt"))
+      Files.isRegularFile(Path.of(root, "CMakeLists.txt"))
     }
   }
 
   override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
-    val panel = TargetPanel(project)
-    val content = ContentFactory.getInstance().createContent(panel, Text.msg("targets.title"), false)
+    val panel = if (rust) CargoPanel(project) else TargetPanel(project)
+    val content = ContentFactory.getInstance().createContent(panel, if (rust) "" else Text.msg("targets.title"), false)
     content.setDisposer(panel)
     toolWindow.contentManager.addContent(content)
   }
 }
 
-private class TargetPanel(project: Project) : JPanel(BorderLayout()), UiDataProvider, Disposable {
+internal abstract class NativePanel : JPanel(BorderLayout()), UiDataProvider, Disposable
+
+private class TargetPanel(project: Project) : NativePanel() {
   private val items = DefaultListModel<NativeTarget>()
   private val targets = JBList(items)
   private val selection = MutableStateFlow<NativeTarget?>(null)

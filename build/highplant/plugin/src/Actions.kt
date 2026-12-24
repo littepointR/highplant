@@ -188,12 +188,17 @@ internal abstract class ToolAction(private val task: Task) : DumbAwareAction() {
     val active = e.getData(CommonDataKeys.VIRTUAL_FILE)?.takeIf { it.isInLocalFileSystem }?.toNioPath()
     val target = e.getData(TARGET_SELECTION)?.value
     FileDocumentManager.getInstance().saveAllDocuments()
-    val plan = BuildPlan(Path.of(root), active, Settings.load(project), task, target)
+    val directory = if (rust) {
+      target?.root ?: e.getData(CARGO_ROOT)?.value ?: project.service<CargoProject>().executionRoot(active)
+      ?: return message(project, Text.msg("cargo.unlinked"))
+    }
+    else Path.of(root)
+    val plan = BuildPlan(directory, active, Settings.load(project), task, target)
     startTask(project, plan, e.presentation.text ?: Text.msg("workspace.tool"))
   }
 }
 
-private fun startTask(project: Project, plan: BuildPlan, label: String) {
+internal fun startTask(project: Project, plan: BuildPlan, label: String) {
   val result = prepareTask(project, plan, label)
   val console = requireNotNull(result.executionConsole)
   val handler = requireNotNull(result.processHandler)
@@ -230,7 +235,8 @@ private fun runTask(scope: CoroutineScope, project: Project, plan: BuildPlan, la
       if (plan.needsReload()) restart(project)
       if (plan.task == Task.RELOAD || (plan.cmake && plan.task in setOf(Task.BUILD, Task.RUN, Task.DEBUG, Task.TEST))) {
         val targets = plan.targets()
-        project.service<NativeTasks>().targets.value = TargetList(targets)
+        if (plan.cargo) project.service<CargoProject>().importWorkspace(plan)
+        else project.service<NativeTasks>().targets.value = TargetList(targets)
         if (plan.task == Task.RELOAD) {
           handler.notifyTextAvailable(Text.msg("targets.loaded", targets.size) + "\n", ProcessOutputTypes.SYSTEM)
           withContext(Dispatchers.EDT) {

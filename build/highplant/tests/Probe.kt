@@ -97,7 +97,7 @@ class Probe : ProjectActivity {
     }
   }
 
-  private suspend fun checkEditor(project: Project, file: VirtualFile, rust: Boolean) {
+  private suspend fun checkEditor(project: Project, root: Path, file: VirtualFile, rust: Boolean) {
     val document = smartReadAction(project) {
       check(ProjectRootManager.getInstance(project).projectSdk == null) { "A native project acquired a project SDK." }
       requireNotNull(FileDocumentManager.getInstance().getDocument(file))
@@ -175,7 +175,19 @@ class Probe : ProjectActivity {
       }, lifetime)
       repeat(2) { index ->
         val wrong = "functionDoesNotExist$index"
-        replace("add", wrong)
+        if (rust && index == 0) {
+          val slowCall = "add /* slow check */"
+          replace("add", slowCall)
+          val marker = root.resolve("check-started")
+          withContext(Dispatchers.IO) {
+            withTimeout(45_000) { while (!Files.exists(marker)) delay(40) }
+          }
+          replace(slowCall, wrong)
+          log("Saved a second edit during a Cargo check")
+        }
+        else {
+          replace("add", wrong)
+        }
         val reported = withTimeoutOrNull(60_000) {
           while (errors().none { wrong in it }) delay(200)
           true
@@ -342,7 +354,7 @@ class Probe : ProjectActivity {
         delay(500)
       }
     }
-    checkEditor(project, file, rust)
+    checkEditor(project, root, file, rust)
     invoke("Debug")
     val debugger = XDebuggerManager.getInstance(project)
     withTimeout(45_000) {

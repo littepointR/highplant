@@ -72,6 +72,14 @@ def split_sample(root, language):
     function, main = source.read_text().split("fn main()", 1)
     (root / "src/arithmetic.rs").write_text("pub " + function)
     source.write_text("mod arithmetic;\nuse arithmetic::add;\n\nfn main()" + main)
+    (root / "build.rs").write_text("""fn main() {
+    println!("cargo:rerun-if-changed=src/main.rs");
+    if std::fs::read_to_string("src/main.rs").unwrap().contains("/* slow check */") {
+        std::fs::write("check-started", "1").unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(7));
+    }
+}
+""")
   else:
     source = root / ("main." + language)
     include, function, main = source.read_text().split("\n\n", 2)
@@ -190,8 +198,10 @@ def run_probe(home, edition, language, probe, work):
           process.wait()
       if server_log.is_file():
         events = ("textDocument/didChange", "textDocument/didSave", "did restart flycheck", "flycheck finished",
-                  "flycheck cancelled", "failed to build flycheck command")
+                  "did cancel flycheck", "flycheck cancelled", "failed to build flycheck command")
         for line in server_log.read_text(encoding="utf-8", errors="replace").splitlines():
+          if "window/workDoneProgress/cancel" in line and "rust-analyzer/flycheck/" in line:
+            print("rust-analyzer", line[:23], "received a cancel request for a background check", flush=True)
           for event in events:
             if event in line:
               print("rust-analyzer", line[:23], event, flush=True)

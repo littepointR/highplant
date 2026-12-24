@@ -8,10 +8,14 @@ import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.platform.lsp.api.Lsp4jClient
 import com.intellij.platform.lsp.api.LspIntegrationProvider
+import com.intellij.platform.lsp.api.LspServerNotificationsHandler
 import com.intellij.platform.lsp.api.ProjectWideLspClientDescriptor
 import java.nio.file.Files
 import java.nio.file.Path
+import org.eclipse.lsp4j.ProgressParams
+import org.eclipse.lsp4j.WorkDoneProgressBegin
 import org.jetbrains.annotations.PropertyKey
 
 internal object Text : DynamicBundle(Text::class.java, "messages.Highplant") {
@@ -46,6 +50,20 @@ internal class NativeServer(project: Project) :
   override fun isSupportedFile(file: VirtualFile): Boolean = language(file) != null
 
   override fun getLanguageId(file: VirtualFile): String = language(file) ?: super.getLanguageId(file)
+
+  override fun createLsp4jClient(handler: LspServerNotificationsHandler): Lsp4jClient {
+    if (!rust) return super.createLsp4jClient(handler)
+    return super.createLsp4jClient(object : LspServerNotificationsHandler by handler {
+      override fun notifyProgress(params: ProgressParams) {
+        // rust-analyzer reuses the token. A late cancel can stop the next check.
+        val start = params.value.left as? WorkDoneProgressBegin
+        if (start != null && params.token.left?.startsWith("rust-analyzer/flycheck/") == true) {
+          start.cancellable = false
+        }
+        handler.notifyProgress(params)
+      }
+    })
+  }
 
   override fun createCommandLine(): GeneralCommandLine {
     val root = Path.of(requireNotNull(project.basePath))

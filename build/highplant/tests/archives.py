@@ -8,7 +8,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 
 from integration import check_editor
@@ -68,6 +70,24 @@ def main():
     verify_archives(args, Path(temp).resolve())
 
 
+@contextmanager
+def test_installation():
+  root = Path(tempfile.mkdtemp(prefix="test install ", dir=Path.cwd())).resolve()
+  try:
+    yield root
+  finally:
+    # On Windows, a process can still hold a DLL after taskkill returns.
+    deadline = time.monotonic() + 30
+    while True:
+      try:
+        shutil.rmtree(root)
+        break
+      except PermissionError:
+        if sys.platform != "win32" or time.monotonic() >= deadline:
+          raise
+        time.sleep(0.5)
+
+
 def verify_archives(args, tools):
   entries = json.loads(args.metadata.read_text(encoding="utf-8"))["assets"]
   digests = {item["name"]: item["digest"] for item in entries}
@@ -79,8 +99,7 @@ def verify_archives(args, tools):
     with archive.open("rb") as stream:
       assert "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest() == digests[archive.name]
     print("Verified", archive.name, flush=True)
-    with tempfile.TemporaryDirectory(prefix="test install ", dir=Path.cwd()) as temp:
-      root = Path(temp).resolve()
+    with test_installation() as root:
       if extension == ".zip":
         shutil.unpack_archive(archive, root)
       else:

@@ -3,6 +3,7 @@
 Keep all the files in the extracted directory together. Use the executable in `bin` on Linux or Windows.
 Open the application bundle on macOS. Each edition has its own settings. The IDE includes its Java runtime.
 Install a compiler or interpreter for your project separately.
+On Windows, use the recent projects list in the IDE. The portable launcher does not add projects to the taskbar menu.
 On Apple Silicon, use macOS 15 or later for Rust. The other editions require macOS 13 or later.
 
 | Edition | Linux executable | Windows executable | macOS bundle |

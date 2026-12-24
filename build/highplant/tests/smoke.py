@@ -147,6 +147,7 @@ def smoke(root, edition):
   launch, = metadata["launch"]
   assert launch["os"] == ("Windows" if windows else "macOS" if mac else "Linux")
   assert launch["arch"] == ("aarch64" if mac else "amd64")
+  assert ("-Dide.win.shell.integration.disabled=true" in launch["additionalJvmArguments"]) == windows
   markers = {"os.windows"} if windows else {"os.mac", "os.unix"} if mac else {"os.linux", "os.xwindow", "os.unix"}
   markers.add("arch.arm64" if mac else "arch.x86_64")
   markers = {"com.intellij.modules." + key for key in markers}

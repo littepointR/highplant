@@ -18,6 +18,7 @@
                 factoryClass="io.highplant.TargetWindow"/>
     <xdebugger.breakpointType implementation="io.highplant.NativeBreakpoint"/>
   </extensions>
+  @RUST_EXTENSIONS@
   <actions>
     <group id="Highplant.Menu" popup="true">
       <add-to-group group-id="MainMenu" anchor="before" relative-to-action="ToolsMenu"/>
@@ -29,6 +30,9 @@
       <separator/>
       <action id="Highplant.Build" class="io.highplant.BuildAction" icon="AllIcons.Actions.Compile">
         <keyboard-shortcut keymap="$default" first-keystroke="control alt shift F9"/>
+        <add-to-group group-id="MainToolbarRight" anchor="before" relative-to-action="NewUiRunWidget"/>
+        <add-to-group group-id="BuildMenu" anchor="first"/>
+        <add-to-group group-id="MainToolBar" anchor="before" relative-to-action="ToolbarRunGroup"/>
       </action>
       <action id="Highplant.Run" class="io.highplant.RunAction" icon="AllIcons.Actions.Execute">
         <keyboard-shortcut keymap="$default" first-keystroke="control alt shift F10"/>

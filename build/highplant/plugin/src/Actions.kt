@@ -23,6 +23,7 @@ import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorOpenRequest
+import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogWrapper
@@ -50,7 +51,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 
-private fun restart(project: Project) {
+internal fun restart(project: Project) {
   LspClientManager.getInstance(project).stopAndRestartClientsIfNeeded(NativeLanguage::class.java)
 }
 
@@ -61,6 +62,10 @@ private fun message(project: Project?, details: String) {
 internal class OptionsAction : DumbAwareAction() {
   override fun actionPerformed(e: AnActionEvent) {
     val project = e.project ?: return
+    if (rust) {
+      ShowSettingsUtil.getInstance().showSettingsDialog(project, RustConfigurable::class.java)
+      return
+    }
     val previous = Settings.load(project)
     val tools = JTextField(previous.tools, 42)
     val target = JTextField(previous.target, 28)
@@ -75,12 +80,10 @@ internal class OptionsAction : DumbAwareAction() {
 
       override fun createCenterPanel() = panel {
         row(Text.msg("settings.tools")) { cell(tools) }
-        row(Text.msg(if (rust) "settings.bin" else "settings.target")) { cell(target) }
+        row(Text.msg("settings.target")) { cell(target) }
         row(Text.msg("settings.args")) { cell(args) }
-        if (!rust) {
-          row(Text.msg("settings.build")) { cell(build) }
-          row(Text.msg("settings.cmake")) { cell(configure) }
-        }
+        row(Text.msg("settings.build")) { cell(build) }
+        row(Text.msg("settings.cmake")) { cell(configure) }
         row { comment(Text.msg("settings.auto")) }
       }
 
@@ -199,9 +202,11 @@ private fun startTask(project: Project, plan: BuildPlan, label: String) {
   handler.startNotify()
 }
 
+internal data class TargetList(val items: List<NativeTarget> = emptyList(), val message: String = Text.msg("targets.empty"))
+
 @Service(Service.Level.PROJECT)
 internal class NativeTasks(val scope: CoroutineScope) {
-  val targets = MutableStateFlow<List<NativeTarget>?>(null)
+  val targets = MutableStateFlow(TargetList(message = Text.msg("targets.load")))
 }
 
 internal fun prepareTask(project: Project, plan: BuildPlan, label: String): DefaultExecutionResult {
@@ -225,7 +230,7 @@ private fun runTask(scope: CoroutineScope, project: Project, plan: BuildPlan, la
       if (plan.needsReload()) restart(project)
       if (plan.task == Task.RELOAD || (plan.cmake && plan.task in setOf(Task.BUILD, Task.RUN, Task.DEBUG, Task.TEST))) {
         val targets = plan.targets()
-        project.service<NativeTasks>().targets.value = targets
+        project.service<NativeTasks>().targets.value = TargetList(targets)
         if (plan.task == Task.RELOAD) {
           handler.notifyTextAvailable(Text.msg("targets.loaded", targets.size) + "\n", ProcessOutputTypes.SYSTEM)
           withContext(Dispatchers.EDT) {

@@ -41,19 +41,27 @@ internal data class Settings(
   fun environment(): Map<String, String> {
     val paths = mutableListOf<String>()
     if (tools.isNotBlank()) paths.add(tools)
-    if (rust) paths.add(Path.of(System.getProperty("user.home"), ".cargo", "bin").toString())
+    if (rust) paths.add(cargoHome().resolve("bin").toString())
     else paths.add(Path.of(PathManager.getHomePath(), "highplant", "build", "bin").toString())
     val env = EnvironmentUtil.getEnvironmentMap()
     env.entries.firstOrNull { it.key.equals("PATH", ignoreCase = SystemInfo.isWindows) }?.value?.let { paths.add(it) }
     if (SystemInfo.isMac) paths.addAll(listOf("/opt/homebrew/bin", "/usr/local/bin"))
     if (SystemInfo.isWindows) paths.add(Path.of(env["ProgramFiles"] ?: "C:\\Program Files", "CMake", "bin").toString())
-    return mapOf("PATH" to paths.joinToString(File.pathSeparator))
+    val result = mutableMapOf("PATH" to paths.joinToString(File.pathSeparator))
+    if (rust && tools.isNotBlank()) {
+      val home = Path.of(tools).parent
+      if (home?.parent == rustupToolchains()) result["RUSTUP_TOOLCHAIN"] = home.fileName.toString()
+    }
+    return result
   }
 
   fun executable(name: String, vararg alternatives: String): String {
     val paths = environment().getValue("PATH").split(File.pathSeparator).filter { it.isNotBlank() }
     for (candidate in listOf(name, *alternatives)) {
       val file = if (SystemInfo.isWindows) "$candidate.exe" else candidate
+      if (rust && tools.isNotBlank() && candidate in setOf("cargo", "rustc", "rustfmt")) {
+        return Path.of(tools, file).toString()
+      }
       for (dir in paths) {
         val path = try {
           Path.of(dir.trim('"'), file)

@@ -51,6 +51,10 @@ internal class NativeServer(project: Project) :
 
   override fun getLanguageId(file: VirtualFile): String = language(file) ?: super.getLanguageId(file)
 
+  override val lspCustomization get() = if (rust) RustFeatures else super.lspCustomization
+
+  override fun createInitializationOptions(): Any? = if (rust) rustOptions(project) else super.createInitializationOptions()
+
   override fun createLsp4jClient(handler: LspServerNotificationsHandler): Lsp4jClient {
     if (!rust) return super.createLsp4jClient(handler)
     return super.createLsp4jClient(object : LspServerNotificationsHandler by handler {

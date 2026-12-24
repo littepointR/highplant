@@ -21,6 +21,7 @@ import com.intellij.icons.AllIcons
 import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.ide.util.PropertiesComponent
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.options.SettingsEditor
@@ -114,6 +115,7 @@ internal class NativeProject : ProjectActivity {
     if (!TrustedProjects.isProjectTrusted(project)) return
     val manifest = if (rust) "Cargo.toml" else "CMakeLists.txt"
     if (!withContext(Dispatchers.IO) { Files.isRegularFile(root.resolve(manifest)) }) return
+    if (rust) project.service<CargoProject>().open()
     val key = "highplant.configured." + System.getProperty("highplant.edition")
     withContext(Dispatchers.EDT) {
       if (project.isDisposed) return@withContext

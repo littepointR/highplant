@@ -20,7 +20,7 @@ from brand import EDITIONS, icon, image_bytes, raster, splash
 
 BASE = Path(__file__).resolve().parent
 DEPS = json.loads((BASE / "downloads.json").read_text())
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 REPO = "https://github.com/littepointR/highplant"
 NATIVE = {"rust", "cpp"}
 PLATFORMS = {
@@ -294,10 +294,41 @@ def kotlin_compiler(cache):
   return ["bash", compiler, "-jvm-target", "21", "-classpath", classes, "-J-Xmx1900m"]
 
 
-def compile_plugin(cache, plugin):
+def generate_rust_parser(cache, work):
+  grammar = BASE / "rust/grammar"
+  flex = fetch(cache, "jflex")
+  skeleton = work / "idea-flex.skeleton"
+  with zipfile.ZipFile(flex) as jflex:
+    skeleton.write_bytes(jflex.read("jflex/idea-flex.skeleton"))
+  subprocess.run(["java", "-jar", flex, "--quiet", "--skel", skeleton, "-d", work,
+                  grammar / "RustLexer.flex"], check=True)
+  home = platform_tree(cache, "idea")
+  classpath = os.pathsep.join([str(fetch(cache, "grammar-kit")), str(home / "lib/*")])
+  subprocess.run(["java", "-Djava.awt.headless=true", f"-Didea.home.path={home}", "-cp", classpath,
+                  "org.intellij.grammar.Main", work, grammar / "RustParser.bnf"], check=True)
+  return sorted(work.rglob("*.java"))
+
+
+def compile_plugin(cache, plugin, edition):
   sources = sorted((BASE / "plugin/src").glob("*.kt"))
   plugin.parent.mkdir(parents=True, exist_ok=True)
-  subprocess.run(kotlin_compiler(cache) + sources + ["-d", plugin], check=True)
+  compiler = kotlin_compiler(cache)
+  if edition != "rust":
+    subprocess.run(compiler + sources + ["-d", plugin], check=True)
+    return
+  with tempfile.TemporaryDirectory(dir=plugin.parent) as scratch:
+    work = Path(scratch)
+    generated = generate_rust_parser(cache, work)
+    classes = work / "classes"
+    sources += sorted((BASE / "rust/src").glob("*.kt"))
+    subprocess.run(compiler + sources + generated + ["-d", classes], check=True)
+    classpath = os.pathsep.join([compiler[compiler.index("-classpath") + 1], str(classes)])
+    subprocess.run(["javac", "-proc:none", "--release", "21", "-classpath", classpath,
+                    "-d", classes, *generated], check=True)
+    with zipfile.ZipFile(plugin, "w", zipfile.ZIP_DEFLATED) as jar:
+      for file in sorted(classes.rglob("*")):
+        if file.is_file():
+          jar.write(file, file.relative_to(classes))
 
 
 def write_plugin(home, plugin, edition):
@@ -307,12 +338,18 @@ def write_plugin(home, plugin, edition):
   path = directory / (name + ".jar")
   shutil.copy2(plugin, path)
   files = BASE / "plugin/resources"
+  extensions = (BASE / "rust/extensions.xml").read_text() if edition == "rust" else ""
   with zipfile.ZipFile(path, "a", zipfile.ZIP_DEFLATED) as jar:
     for resource in sorted(files.rglob("*")):
       if resource.is_file():
         content = resource.read_text().replace("@EDITION@", edition).replace("@VERSION@", VERSION)
         content = content.replace("@TOOL@", EDITIONS[edition][2]).replace("@LANG@", EDITIONS[edition][1])
-        jar.writestr(resource.relative_to(files).as_posix(), content)
+        jar.writestr(resource.relative_to(files).as_posix(), content.replace("@RUST_EXTENSIONS@", extensions))
+    if edition == "rust":
+      resources = BASE / "rust/resources"
+      for resource in sorted(resources.rglob("*")):
+        if resource.is_file():
+          jar.write(resource, resource.relative_to(resources))
     jar.writestr("META-INF/pluginIcon.svg", icon(edition, 40))
 
 
@@ -338,6 +375,12 @@ def add_notices(home, edition):
       "See license/CodeLLDB.txt, license/LLDB.txt and license/cpython.txt.",
       "Rust uses rust-analyzer 2026-12-21. See license/rust-analyzer.txt." if edition == "rust"
       else "C and C++ use clangd 23.1.0. See highplant/clangd/LICENSE.TXT.",
+    ]
+  if edition == "rust":
+    shutil.copy2(BASE / "licenses/IntelliJ-Rust.txt", home / "license")
+    changes += [
+      "The Rust parser uses the MIT-licensed IntelliJ Rust grammar. See license/IntelliJ-Rust.txt.",
+      "https://github.com/intellij-rust/intellij-rust/tree/c6657c02bb62075bf7b7ceb84d000f93dda34dc1",
     ]
   if edition == "cpp":
     changes += [
@@ -405,7 +448,7 @@ def main():
     plugin = args.plugin
     if args.edition in NATIVE and not plugin:
       plugin = stage / "plugin.jar"
-      compile_plugin(cache, plugin)
+      compile_plugin(cache, plugin, args.edition)
     root = assemble(cache, stage, args.edition, args.platform, plugin)
     if args.unpacked:
       root.rename(dest / root.name)

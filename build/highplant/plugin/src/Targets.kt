@@ -98,9 +98,9 @@ private class TargetPanel(project: Project) : JPanel(BorderLayout()), UiDataProv
     updates = tasks.scope.launch(Dispatchers.EDT) {
       tasks.targets.collect { list ->
         val selected = targets.selectedValue
-        targets.emptyText.setText(Text.msg(if (list == null) "targets.load" else "targets.empty"))
+        targets.emptyText.setText(list.message)
         items.clear()
-        items.addAll(list.orEmpty().sortedWith(compareBy({ it.packageName }, { it.name })))
+        items.addAll(list.items.sortedWith(compareBy({ it.packageName }, { it.name })))
         if (selected != null) targets.setSelectedValue(selected, true)
       }
     }

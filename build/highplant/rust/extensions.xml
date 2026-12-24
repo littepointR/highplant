@@ -1,0 +1,25 @@
+<extensions defaultExtensionNs="com.intellij">
+  <sdkType implementation="io.highplant.RustSdkType"/>
+  <projectConfigurable id="highplant.rust.toolchain" parentId="language" instance="io.highplant.RustConfigurable"
+                       bundle="messages.Highplant" key="settings.rust"/>
+  <fileType name="Rust" implementationClass="io.highplant.rust.RustFileType" fieldName="INSTANCE"
+            language="Rust" extensions="rs"/>
+  <lang.parserDefinition language="Rust" implementationClass="io.highplant.rust.RustParserDefinition"/>
+  <lang.syntaxHighlighterFactory language="Rust" implementationClass="io.highplant.rust.RustHighlighterFactory"/>
+  <lang.commenter language="Rust" implementationClass="io.highplant.rust.RustCommenter"/>
+  <lang.braceMatcher language="Rust" implementationClass="io.highplant.rust.RustBraces"/>
+  <lang.psiStructureViewFactory language="Rust" implementationClass="io.highplant.rust.RustStructure"/>
+  <additionalTextAttributes scheme="Default" file="colorSchemes/RustDefault.xml"/>
+  <additionalTextAttributes scheme="Darcula" file="colorSchemes/RustDarcula.xml"/>
+  <colorSettingsPage implementation="io.highplant.rust.RustColorSettings"/>
+  <intentionAction>
+    <language>Rust</language>
+    <className>io.highplant.rust.RustUseShorthand</className>
+    <categoryKey>settings.rust</categoryKey>
+  </intentionAction>
+  <intentionAction>
+    <language>Rust</language>
+    <className>io.highplant.rust.RustExpandShorthand</className>
+    <categoryKey>settings.rust</categoryKey>
+  </intentionAction>
+</extensions>

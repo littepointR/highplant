@@ -1,0 +1,3 @@
+fn make(pin: u16) -> Board {
+    Board { <caret>pin: pin }
+}

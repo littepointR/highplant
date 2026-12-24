@@ -57,7 +57,7 @@ RUN --mount=type=secret,id=ca_bundle \
     set -eu; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
-      ca-certificates curl fonts-dejavu-core golang-go libcairo2 openjdk-21-jdk-headless python3-venv; \
+      ca-certificates curl fonts-dejavu-core golang-go libcairo2 openjdk-25-jdk-headless python3-venv; \
     rm -rf /var/lib/apt/lists/*; \
     ca=/etc/ssl/certs/ca-certificates.crt; \
     if [ -s /run/secrets/ca_bundle ]; then ca=/run/secrets/ca_bundle; fi; \

@@ -89,7 +89,7 @@ class Probe : ProjectActivity {
       withTimeout(450_000) { runProbe(project, root) }
       log("SUCCESS")
       val app = ApplicationManager.getApplication()
-      app.invokeLater { app.exit(true, true, false) }
+      app.invokeLater { app.exit(false, true, false) }
     }
     catch (error: Throwable) {
       log("FAILURE " + error.stackTraceToString())

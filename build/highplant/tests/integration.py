@@ -172,7 +172,11 @@ def run_probe(home, edition, language, probe, work, compiler_env=None):
           if text.endswith("SUCCESS\n"):
             if process.wait(timeout=90) != 0:
               raise RuntimeError(f"The {language} editor exited with code {process.returncode}.")
-            if " SEVERE " in log.read_text(encoding="utf-8", errors="replace"):
+            content = log.read_text(encoding="utf-8", errors="replace")
+            for line in content.splitlines():
+              if "NativeServer@" in line and ("Stopping LSP server " in line or "LSP server process terminated" in line):
+                print(line, flush=True)
+            if " SEVERE " in content:
               raise RuntimeError("The IDE logged a severe error.")
             print("Closed the editor for", language, flush=True)
             return
@@ -185,7 +189,7 @@ def run_probe(home, edition, language, probe, work, compiler_env=None):
         if file.exists():
           content = file.read_text(encoding="utf-8", errors="replace")
           severe = content.find(" SEVERE ")
-          print(content[severe:severe + 2500] if severe >= 0 else content[-2200:])
+          print(content[max(0, severe - 1200):severe + 14000] if severe >= 0 else content[-2200:])
       raise
     finally:
       if process.poll() is None and os.name == "nt":

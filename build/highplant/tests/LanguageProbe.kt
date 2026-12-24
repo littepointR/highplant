@@ -44,7 +44,7 @@ class LanguageProbe : ProjectActivity {
       }
       Files.writeString(result, "Opened and resolved a local variable in " + file.name + "\nSUCCESS\n")
       val app = ApplicationManager.getApplication()
-      app.invokeLater { app.exit(true, true, false) }
+      app.invokeLater { app.exit(false, true, false) }
     }
     catch (error: Throwable) {
       Files.writeString(result, "FAILURE " + error.stackTraceToString())

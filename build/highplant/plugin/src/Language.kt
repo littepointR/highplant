@@ -73,7 +73,7 @@ internal class NativeServer(project: Project, val root: Path, vararg directories
   LspClientDescriptor(project, if (rust) "rust-analyzer" else "clangd", *directories) {
   override val lspServerListener = project.service<NativeServers>()
 
-  override fun startServerProcess(): BaseProcessHandler<*> = lspServerListener.start { super.startServerProcess() }
+  override fun startServerProcess(): BaseProcessHandler<*> = lspServerListener.start(this) { super.startServerProcess() }
 
   override fun isSupportedFile(file: VirtualFile): Boolean =
     language(file) != null && (!rust || file.isInLocalFileSystem && project.service<CargoProject>().executionRoot(file.toNioPath()) == root)

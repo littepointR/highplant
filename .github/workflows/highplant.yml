@@ -3,10 +3,6 @@ name: highplant distributions
 on:
   push:
     branches: [release/highplant-0.1]
-    paths:
-      - .github/workflows/highplant.yml
-      - build/highplant/**
-      - releases/v0.1.0/**
   workflow_dispatch:
 
 concurrency:
@@ -146,8 +142,8 @@ jobs:
     name: Test all editions on ${{ matrix.platform }}
     runs-on: >-
       ${{ matrix.platform == 'windows-x64' && 'windows-latest' ||
-          github.run_attempt == 1 && 'xcode-27' ||
-          github.run_attempt == 2 && 'macos-15' || 'macos-latest' }}
+          github.run_attempt == 1 && 'macos-15' ||
+          github.run_attempt == 2 && 'xcode-27' || 'macos-latest' }}
     timeout-minutes: 45
     permissions:
       contents: write

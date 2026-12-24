@@ -18,6 +18,7 @@ This update covers Windows x64 and Linux x64. See [0.1.0](https://github.com/lit
 - Right-click a target to build, run, debug or test it. Double-click a target to open its source.
 - Use the Cargo toolbar to run a command, check code with Clippy or format a workspace.
 - Click a gutter checkbox next to `#[cfg]` or use **Cargo → Features**. The selection applies to analysis and Cargo tasks.
+- Build for a bare-metal target such as `thumbv6m-none-eabi`. Automatic checks skip the host test harness for these targets.
 - Place the caret on a macro call or derive name. Use **Code → Expand Rust Macro** to inspect and copy its expansion.
 - Use **Settings → Languages & Frameworks → Rust** to select a toolchain. Automatic selection follows rustup and project overrides.
 - Switch inferred types, parameter names, chain types and implicit borrows on or off separately.

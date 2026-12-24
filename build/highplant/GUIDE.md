@@ -92,6 +92,22 @@ Analysis, build, run, debug, test and Clippy use the selection. Explicit feature
 Wait for rust-analyzer to reload the project after a change. The checkboxes update before the type hints.
 Target and operating system conditions still depend on the configured Rust target.
 
+### Build for a microcontroller
+
+Install the target that your board requires. For example, run `rustup target add thumbv6m-none-eabi` for a Cortex-M0.
+Set the target in the project file `.cargo/config.toml`. Keep the linker options that your board requires.
+
+```toml
+[build]
+target = "thumbv6m-none-eabi"
+```
+
+For a target such as `thumbv6m-none-eabi`, the IDE skips the test harness in automatic checks.
+It reads `CARGO_BUILD_TARGET` first, then the Cargo configuration in the project and its parent directories.
+It also checks the Cargo home directory. Select **Reload All Cargo Projects** after a change outside the project.
+The Build button uses the project target. **Run Tests** still requests tests explicitly.
+Use your board tools to flash the device. The bundled debugger supports local programs.
+
 ### Inspect a macro expansion
 
 Put the caret on a macro name. Press **Alt+Enter** and select **Expand Rust Macro**, or use **Code → Expand Rust Macro**.

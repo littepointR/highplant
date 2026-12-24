@@ -153,7 +153,7 @@ internal class CargoProject(private val project: Project, private val scope: Cor
       }
       for (client in clients.filter { it.state == LspServerState.Running }) {
         val descriptor = client.descriptor as? NativeServer ?: continue
-        val params = DidChangeConfigurationParams(mapOf("rust-analyzer" to rustOptions(project, descriptor.root)))
+        val params = DidChangeConfigurationParams(mapOf("rust-analyzer" to descriptor.rustConfiguration()))
         client.sendNotification { it.workspaceService.didChangeConfiguration(params) }
         client.invalidateServerResults()
       }
@@ -193,11 +193,10 @@ internal class CargoProject(private val project: Project, private val scope: Cor
       override fun after(events: List<VFileEvent>) {
         var reload = false
         var toolchain = false
+        val directories = (roots.map { it.toString().replace('\\', '/') } + base).distinct().sortedByDescending { it.length }
         for (event in events) {
           val path = event.path
-          val folder = if (path.startsWith("$base/")) base else {
-            roots.firstOrNull { path.startsWith(it.toString().replace('\\', '/') + "/") }?.toString() ?: continue
-          }
+          val folder = directories.firstOrNull { path.startsWith("$it/") } ?: continue
           val relative = path.substring(folder.length + 1)
           if (relative.startsWith("target/") || relative.startsWith(".idea/")) continue
           when (relative.substringAfterLast('/')) {

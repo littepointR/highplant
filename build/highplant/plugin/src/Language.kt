@@ -72,6 +72,7 @@ internal interface RustAnalyzer : LanguageServer {
 internal class NativeServer(project: Project, val root: Path, vararg directories: VirtualFile) :
   LspClientDescriptor(project, if (rust) "rust-analyzer" else "clangd", *directories) {
   override val lspServerListener = project.service<NativeServers>()
+  @Volatile private var bareMetal = false
 
   override fun startServerProcess(): BaseProcessHandler<*> = lspServerListener.start(this) { super.startServerProcess() }
 
@@ -83,10 +84,12 @@ internal class NativeServer(project: Project, val root: Path, vararg directories
   override val lspCustomization get() = if (rust) RustFeatures else super.lspCustomization
   override val lsp4jServerClass get() = if (rust) RustAnalyzer::class.java else super.lsp4jServerClass
 
-  override fun createInitializationOptions(): Any? = if (rust) rustOptions(project, root) else super.createInitializationOptions()
+  fun rustConfiguration() = rustOptions(project, root, bareMetal)
+
+  override fun createInitializationOptions(): Any? = if (rust) rustConfiguration() else super.createInitializationOptions()
 
   override fun getWorkspaceConfiguration(item: ConfigurationItem): Any? {
-    if (rust && item.section == "rust-analyzer") return rustOptions(project, root)
+    if (rust && item.section == "rust-analyzer") return rustConfiguration()
     return super.getWorkspaceConfiguration(item)
   }
 
@@ -107,6 +110,7 @@ internal class NativeServer(project: Project, val root: Path, vararg directories
   override fun createCommandLine(): GeneralCommandLine {
     val paths = Settings.load(project)
     val command = if (rust) {
+      bareMetal = isBareMetalProject(root)
       GeneralCommandLine(tool("rust-analyzer"))
     }
     else {

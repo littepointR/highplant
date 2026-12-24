@@ -41,7 +41,7 @@ internal enum class RustHint(val key: String) {
 
 private const val HINT_LENGTH = 72
 
-internal fun rustOptions(project: Project, root: Path): Map<String, Any> {
+internal fun rustOptions(project: Project, root: Path, bareMetal: Boolean): Map<String, Any> {
   val hints = buildMap<String, Any> {
     put("maxLength", HINT_LENGTH)
     for (hint in RustHint.entries) {
@@ -56,9 +56,9 @@ internal fun rustOptions(project: Project, root: Path): Map<String, Any> {
   }
   val model = project.service<CargoProject>()
   val flags = model.features.value.flags(workspace = true, root = root)
-  val cargo = mapOf("features" to flags.names, "noDefaultFeatures" to flags.noDefaults)
+  val cargo = mapOf("features" to flags.names, "noDefaultFeatures" to flags.noDefaults, "allTargets" to !bareMetal)
   return mapOf("inlayHints" to hints, "semanticHighlighting" to mapOf("nonStandardTokens" to true),
-               "cargo" to cargo)
+               "cargo" to cargo, "cfg" to mapOf("setTest" to !bareMetal))
 }
 
 internal enum class RustColor(fallback: TextAttributesKey) {

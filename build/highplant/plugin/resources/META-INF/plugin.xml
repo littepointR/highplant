@@ -8,6 +8,10 @@
   <depends>com.intellij.modules.platform</depends>
   <depends>com.intellij.modules.lang</depends>
   <depends>com.intellij.modules.xdebugger</depends>
+  <dependencies>
+    <module name="intellij.libraries.jackson.dataformat.toml"/>
+    <module name="intellij.libraries.jackson.databind"/>
+  </dependencies>
   <resource-bundle>messages.Highplant</resource-bundle>
   <applicationListeners>
     <listener class="io.highplant.StopNativeServers" topic="com.intellij.openapi.project.ProjectCloseListener"/>

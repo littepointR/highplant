@@ -184,11 +184,19 @@ def smoke(root, edition):
         assert (home / "license/IntelliJ-Rust.txt").is_file()
         assert descriptor.find("extensions/fileType[@language='Rust']").get("extensions") == "rs"
         assert descriptor.find("extensions/sdkType").get("implementation") == "io.highplant.RustSdkType"
-        for item in ("icons/rust.svg", "icons/rust_dark.svg", "io/highplant/rust/RustParser.class",
+        assert descriptor.find("actions/group[@id='Highplant.CargoToolbar']") is not None
+        assert descriptor.find("actions/action[@id='Highplant.ExpandMacro']") is not None
+        assert descriptor.find("extensions/codeInsight.lineMarkerProvider[@language='Rust']") is not None
+        for item in ("icons/rust.svg", "icons/rust_dark.svg", "icons/featureOn.svg", "icons/featureOff.svg",
+                     "icons/cargo.svg", "icons/targets.svg", "icons/targetBin.svg", "icons/targetLib.svg",
+                     "icons/externalLinter.svg", "icons/cargoFormat.svg", "icons/cargoLock.svg",
+                     "io/highplant/rust/RustParser.class", "io/highplant/rust/RustExpandMacro.class",
                      "colorSchemes/RustDefault.xml", "colorSchemes/RustDarcula.xml"):
           assert jar.getinfo(item).file_size > 0
       if edition == "cpp":
         assert descriptor.find("extensions/fileType[@language='Rust']") is None
+        assert descriptor.find("actions/group[@id='Highplant.CargoToolbar']") is None
+        assert descriptor.find("actions/action[@id='Highplant.ExpandMacro']") is None
         assert "io/highplant/rust/RustParser.class" not in jar.namelist()
       assert not any("/tests/" in path for path in jar.namelist())
   with tempfile.TemporaryDirectory() as tmp:

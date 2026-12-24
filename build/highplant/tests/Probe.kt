@@ -62,6 +62,9 @@ import java.nio.file.StandardOpenOption
 import java.time.Instant
 import java.util.concurrent.ConcurrentLinkedQueue
 import javax.swing.JList
+import javax.swing.JTree
+import javax.swing.tree.DefaultMutableTreeNode
+import javax.swing.tree.TreePath
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -260,7 +263,9 @@ class Probe : ProjectActivity {
           if (selected != null) {
             val selection = DataKey.create<StateFlow<*>>("highplant.native.targetSelection")
             val target = requireNotNull(selection.getData(context)?.value)
-            check(target == (selected as JList<*>).selectedValue)
+            val item = if (selected is JTree) (selected.lastSelectedPathComponent as DefaultMutableTreeNode).userObject
+                       else (selected as JList<*>).selectedValue
+            check(target == item)
             log("Target $target")
           }
           action.actionPerformed(AnActionEvent.createEvent(action, context, null, "HighplantTest", ActionUiKind.NONE, null))
@@ -291,8 +296,21 @@ class Probe : ProjectActivity {
       check(handle.exitCode == 0)
     }
 
-    suspend fun selectTarget(name: String, count: Int) = withTimeout(45_000) {
-      fun targetList(node: Component): JList<*>? {
+    suspend fun selectTarget(name: String, count: Int, kind: String? = null, targetFile: Path? = null) = withTimeout(45_000) {
+      fun targetList(node: Component): Component? {
+        if (node is JTree && rust) {
+          val rootNode = node.model.root as? DefaultMutableTreeNode ?: return null
+          val leaves = rootNode.depthFirstEnumeration().asSequence().filterIsInstance<DefaultMutableTreeNode>()
+            .filter { it.userObject?.toString()?.startsWith("NativeTarget(") == true }.toList()
+          if (leaves.size != count) return null
+          val target = leaves.firstOrNull {
+            val data = it.userObject.toString()
+            "name=$name," in data && (kind == null || "kind=$kind," in data) && (targetFile == null || "source=$targetFile," in data)
+          } ?: return null
+          check(target.level >= 3 && "label=targets," in target.parent.toString())
+          node.selectionPath = TreePath(target.path)
+          return node
+        }
         if (node is JList<*> && node.model.size == count) {
           val index = (0 until count).firstOrNull { i -> node.model.getElementAt(i).toString().contains("name=$name,") }
           if (index != null) {
@@ -369,6 +387,8 @@ class Probe : ProjectActivity {
       }
     }
     rustChecks?.checkEditor()
+    rustChecks?.checkFeatures { invoke("Run") }
+    rustChecks?.checkMacros()
     checkEditor(project, root, file, rust)
     invoke("Debug")
     val debugger = XDebuggerManager.getInstance(project)
@@ -475,6 +495,7 @@ int main() { std::ofstream("selected.txt") << "second"; }
       invoke("Run", selectTarget("second", 2))
       check(Files.readString(root.resolve("selected.txt")) == "second")
       log("Ran the selected target in a project with two executables")
+      rustChecks?.checkLinkedProject(::selectTarget) { id, item -> invoke(id, item) }
       rustChecks?.checkSettings()
     }
   }

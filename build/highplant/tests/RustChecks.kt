@@ -2,20 +2,33 @@
 package io.highplant.tests
 
 import com.intellij.codeInsight.intention.IntentionManager
+import com.intellij.ide.DataManager
+import com.intellij.ide.FileIconProvider
 import com.intellij.ide.structureView.TreeBasedStructureViewBuilder
 import com.intellij.ide.util.PropertiesComponent
 import com.intellij.lang.LanguageStructureViewBuilder
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionToolbar
+import com.intellij.openapi.actionSystem.ActionUiKind
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.CommonDataKeys
+import com.intellij.openapi.actionSystem.DefaultActionGroup
+import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.actionSystem.impl.ActionButton
+import com.intellij.openapi.actionSystem.impl.SimpleDataContext
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.editor.Editor
+import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.editor.colors.impl.AbstractColorsScheme
 import com.intellij.openapi.editor.colors.impl.EditorColorsSchemeImpl
 import com.intellij.openapi.editor.impl.DocumentMarkupModel
+import com.intellij.openapi.editor.markup.HighlighterLayer
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorOpenRequest
 import com.intellij.openapi.options.Configurable
@@ -28,18 +41,25 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.wm.ToolWindowManager
+import com.intellij.platform.lsp.api.LspClientManager
+import com.intellij.platform.lsp.api.LspServerState
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiErrorElement
 import com.intellij.psi.PsiFileFactory
 import com.intellij.psi.PsiManager
 import com.intellij.psi.util.PsiTreeUtil
+import io.highplant.NativeLanguage
 import java.awt.Color
 import java.awt.Component
 import java.awt.Container
 import java.awt.Window
+import java.awt.event.MouseEvent
+import java.awt.event.WindowEvent
+import java.nio.file.Files
 import java.nio.file.Path
 import javax.swing.JCheckBox
 import javax.swing.JComboBox
+import javax.swing.JDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -54,7 +74,10 @@ internal class RustChecks(private val project: Project, private val file: Virtua
 
   suspend fun checkProject(): ActionButton {
     val board = requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(file.toNioPath().parent.resolve("board/mod.rs")))
+    val toml = requireNotNull(file.parent.parent.findChild("Cargo.toml"))
     readAction {
+      val icons = FileIconProvider.EP_NAME.extensionList.single { it.javaClass.name == "io.highplant.CargoFileIcons" }
+      check(icons.getIcon(toml, 0, project)?.iconWidth == 16 && icons.getIcon(file, 0, project) == null)
       for (source in listOf(file, board)) {
         check(source.fileType.name == "Rust" && source.fileType.icon?.iconWidth == 16)
         val psi = requireNotNull(PsiManager.getInstance(project).findFile(source))
@@ -78,13 +101,21 @@ internal class RustChecks(private val project: Project, private val file: Virtua
       val errors = PsiTreeUtil.findChildrenOfType(example, PsiErrorElement::class.java)
       check(errors.isEmpty()) { errors }
     }
-    log("Rust PSI and icons for main.rs and board/mod.rs")
+    log("Rust PSI and icons for main.rs, board/mod.rs and Cargo.toml")
     withTimeout(60_000) {
       while (readAction { ProjectRootManager.getInstance(project).projectSdk?.sdkType?.name } != "Highplant Rust") delay(150)
     }
     val sdk = readAction { requireNotNull(ProjectRootManager.getInstance(project).projectSdk) }
     check(sdk.versionString?.startsWith("rustc ") == true && Path.of(sdk.homePath!!).isAbsolute)
     log("Rust SDK " + sdk.versionString)
+    withContext(Dispatchers.EDT) {
+      val actions = ActionManager.getInstance()
+      val toolbar = actions.getAction("Highplant.CargoToolbar") as DefaultActionGroup
+      val ids = toolbar.childActionsOrStubs.mapNotNull { actions.getId(it) }
+      check(ids == listOf("Highplant.RefreshCargo", "Highplant.Attach", "Highplant.Detach", "Highplant.CargoCommand",
+                          "Highplant.Check", "Highplant.Format", "ExpandAll", "CollapseAll", "Highplant.Options")) { ids }
+      log("Cargo toolbar $ids")
+    }
     suspend fun button() = withContext(Dispatchers.EDT) {
       val window = ToolWindowManager.getInstance(project).getToolWindow("Cargo")
       if (window?.isVisible != true) return@withContext null
@@ -158,7 +189,9 @@ internal class RustChecks(private val project: Project, private val file: Virtua
           val marks = DocumentMarkupModel.forDocument(document, project, true).allHighlighters
           val colors = marks.mapNotNull { it.textAttributesKey?.externalName }.toSet()
           val expected = listOf("TYPE", "ENUM", "VARIANT", "MUTABLE", "FUNCTION", "ATTRIBUTE")
-          val pass = expected.all { "HIGHPLANT_RUST_$it" in colors } &&
+          val local = marks.any { it.layer == HighlighterLayer.ADDITIONAL_SYNTAX && it.startOffset == document.text.indexOf("Clock;") &&
+                                   it.textAttributesKey?.externalName == "HIGHPLANT_RUST_TYPE" }
+          val pass = local && expected.all { "HIGHPLANT_RUST_$it" in colors } &&
                      "i32" in labels && "left:" in labels && "right:" in labels && "&mut" in labels &&
                      hints.any { it.offset == document.text.indexOf("fan.set_duty") && "&mut" in it.renderer.toString() }
           if (pass) log("Rendered Rust semantic colors and inline hints $labels")
@@ -174,7 +207,7 @@ internal class RustChecks(private val project: Project, private val file: Virtua
       val model = builder.createStructureViewModel(editor)
       try {
         val names = model.root.children.map { it.presentation.presentableText }
-        check("board" in names && "main" in names) { names }
+        check("board" in names && "main" in names && "ticks" in names) { names }
         log("Structure view $names")
       }
       finally {
@@ -182,6 +215,168 @@ internal class RustChecks(private val project: Project, private val file: Virtua
       }
       checkScheme()
       checkFields(editor)
+    }
+  }
+
+  private suspend fun waitForFeature(feature: String, enabled: Boolean, click: Boolean, inactive: String) {
+    val editor = withContext(Dispatchers.EDT) { requireNotNull(FileEditorManager.getInstance(project).selectedTextEditor) }
+    withTimeout(90_000) {
+      val wanted = if (enabled) "Disable $feature" else "Enable $feature"
+      val type = if (enabled) "&str" else "u32"
+      while (true) {
+        val done = withContext(Dispatchers.EDT) {
+          val doc = editor.document
+          val marks = DocumentMarkupModel.forDocument(doc, project, true).allHighlighters
+          val renderers = (marks + editor.markupModel.allHighlighters).distinct().mapNotNull { it.gutterIconRenderer }
+          val switches = renderers.filter { it.tooltipText?.startsWith(wanted) == true }
+          if (switches.size < 2) return@withContext false
+          if (feature == "no-battery" && (switches.size < 4 || renderers.none { "no-battery, sensor" in it.tooltipText.orEmpty() })) {
+            return@withContext false
+          }
+          val offset = doc.text.indexOf("let source") + "let source".length
+          if (editor.inlayModel.getInlineElementsInRange(offset, offset).none { type in it.renderer.toString() }) return@withContext false
+          if (marks.none { it.textAttributesKey?.externalName == "HIGHPLANT_RUST_INACTIVE" &&
+                           it.layer > HighlighterLayer.WEAK_WARNING && it.layer < HighlighterLayer.WARNING &&
+                           doc.text.indexOf(inactive) in it.startOffset until it.endOffset }) return@withContext false
+          log("Cargo feature $feature=$enabled, inferred $type, inactive $inactive")
+          if (click) {
+            val action = requireNotNull(switches.first().clickAction)
+            val data = SimpleDataContext.builder().add(CommonDataKeys.PROJECT, project).build()
+            val mouse = MouseEvent(editor.gutter as Component, MouseEvent.MOUSE_CLICKED, System.currentTimeMillis(), 0, 1, 1, 1, false)
+            action.actionPerformed(AnActionEvent.createEvent(action, data, null, "HighplantTest", ActionUiKind.NONE, mouse))
+          }
+          true
+        }
+        if (done) break
+        delay(250)
+      }
+    }
+  }
+
+  suspend fun checkFeatures(run: suspend () -> Unit) {
+    val root = Path.of(requireNotNull(project.basePath))
+    val manifest = Files.readString(root.resolve("Cargo.toml"))
+    suspend fun waitFor(enabled: Boolean, click: Boolean) {
+      waitForFeature("no-battery", enabled, click, if (enabled) "pin: fan.pin" else "pin: 0")
+    }
+    val output = root.resolve("mode.txt")
+    check(Files.readString(output) == "123 1000")
+    waitFor(false, true)
+    waitFor(true, false)
+    run()
+    check(Files.readString(output) == "USB 0")
+    waitFor(true, true)
+    waitFor(false, false)
+    check(Files.readString(root.resolve("Cargo.toml")) == manifest)
+    log("The gutter, rust-analyzer and cargo run used the same features without editing Cargo.toml")
+  }
+
+  suspend fun checkLinkedProject(
+    select: suspend (String, Int, String?, Path?) -> Component,
+    invoke: suspend (String, Component) -> Unit,
+  ) {
+    val base = Path.of(requireNotNull(project.basePath))
+    val root = base.resolve("other tool")
+    val main = root.resolve("src/main.rs")
+    val library = root.resolve("src/lib.rs")
+    val manifest = root.resolve("Cargo.toml")
+    Files.createDirectories(main.parent)
+    Files.writeString(manifest, """
+      [package]
+      name = "hello"
+      version = "0.1.0"
+      edition = "2021"
+      [workspace]
+      [features]
+      external = []
+    """.trimIndent())
+    Files.writeString(library, """pub const VERSION: u32 = 2;""")
+    Files.writeString(main, """
+      #[cfg(feature = "external")]
+      fn port() -> &'static str { "UART" }
+      #[cfg(not(feature = "external"))]
+      fn port() -> u32 { 123 }
+      fn main() {
+          let source = port();
+          std::fs::write("selected.txt", source.to_string()).unwrap();
+      }
+    """.trimIndent())
+    val fs = LocalFileSystem.getInstance()
+    val toml = requireNotNull(fs.refreshAndFindFileByNioFile(manifest))
+    val source = requireNotNull(fs.refreshAndFindFileByNioFile(main))
+    withContext(Dispatchers.EDT) {
+      val action = requireNotNull(ActionManager.getInstance().getAction("Highplant.Attach"))
+      val context = SimpleDataContext.builder().add(CommonDataKeys.VIRTUAL_FILE, toml).add(CommonDataKeys.PROJECT, project).build()
+      action.actionPerformed(AnActionEvent.createEvent(action, context, null, "HighplantTest", ActionUiKind.NONE, null))
+    }
+    invoke("Build", select("hello", 4, "lib", library))
+    val manager = FileEditorManager.getInstance(project)
+    manager.openFile(source, FileEditorOpenRequest.withFocus(true))
+    waitForFeature("external", false, true, "UART")
+    waitForFeature("external", true, false, "123")
+    val servers = LspClientManager.getInstance(project).getClients(NativeLanguage::class.java)
+      .filter { it.state == LspServerState.Running }
+    check(servers.size == 2)
+    for (client in servers) check(client.descriptor.isSupportedFile(file) != client.descriptor.isSupportedFile(source))
+    val tree = select("hello", 4, "bin", main)
+    invoke("Run", tree)
+    check(Files.readString(root.resolve("selected.txt")) == "UART")
+    check(Files.readString(base.resolve("selected.txt")) == "second")
+    manager.openFile(file, FileEditorOpenRequest.withFocus(true))
+    waitForFeature("no-battery", false, false, "pin: 0")
+    log("The two Cargo projects have separate analysis, features and outputs")
+    ApplicationManager.getApplication().invokeLater {
+      val action = requireNotNull(ActionManager.getInstance().getAction("Highplant.Detach"))
+      val context = DataManager.getInstance().getDataContext(tree)
+      action.actionPerformed(AnActionEvent.createEvent(action, context, null, "HighplantTest", ActionUiKind.NONE, null))
+    }
+    withTimeout(15_000) {
+      while (true) {
+        val confirmed = withContext(Dispatchers.EDT + ModalityState.any().asContextElement()) {
+          val dialog = Window.getWindows().filterIsInstance<JDialog>()
+            .firstOrNull { it.isShowing && it.title == "Detach Cargo Project" } ?: return@withContext false
+          requireNotNull(dialog.rootPane.defaultButton).doClick()
+          true
+        }
+        if (confirmed) break
+        delay(150)
+      }
+    }
+    select("hello", 2, "bin", file.toNioPath())
+    check(Files.isRegularFile(manifest) && Files.isRegularFile(main))
+    log("Detached the second Cargo project and kept its files")
+  }
+
+  suspend fun checkMacros() {
+    val manager = FileEditorManager.getInstance(project)
+    val editor = withContext(Dispatchers.EDT) { requireNotNull(manager.selectedTextEditor) }
+    val cases = listOf("ticks!(1)" to "1 * 1000", "board_entry]" to "#[inline]", "HasTimer)]" to "impl Clock")
+    for ((call, expansion) in cases) {
+      withContext(Dispatchers.EDT) {
+        val index = editor.document.text.indexOf(call)
+        check(index > 0)
+        editor.caretModel.moveToOffset(index + 1)
+        val action = requireNotNull(ActionManager.getInstance().getAction("Highplant.ExpandMacro"))
+        val context = SimpleDataContext.builder().add(CommonDataKeys.EDITOR, editor).add(CommonDataKeys.VIRTUAL_FILE, file)
+          .add(CommonDataKeys.PROJECT, project).build()
+        val event = AnActionEvent.createEvent(action, context, null, "HighplantTest", ActionUiKind.NONE, null)
+        check(ActionUtil.performAction(action, event).isPerformed)
+      }
+      withTimeout(25_000) {
+        while (true) {
+          val closed = withContext(Dispatchers.EDT) {
+            val preview = EditorFactory.getInstance().allEditors.firstOrNull {
+              it.project == project && it.isViewer && it.contentComponent.isShowing && expansion in it.document.text
+            } ?: return@withContext false
+            val dialog = javax.swing.SwingUtilities.getWindowAncestor(preview.contentComponent) as? JDialog ?: return@withContext false
+            log("Read-only macro expansion $call contains $expansion")
+            dialog.dispatchEvent(WindowEvent(dialog, WindowEvent.WINDOW_CLOSING))
+            true
+          }
+          if (closed) break
+          delay(150)
+        }
+      }
     }
   }
 

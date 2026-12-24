@@ -79,11 +79,76 @@ impl Controller {
     pub fn set_duty(&mut self, _mode: CountingMode, duty: i32) { self.pin = duty; }
 }
 """)
+    (root / "chip_macros/src").mkdir(parents=True)
+    (root / "chip_macros/Cargo.toml").write_text("""[package]
+name = "chip_macros"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+proc-macro = true
+""")
+    (root / "chip_macros/src/lib.rs").write_text("""use proc_macro::TokenStream;
+
+#[proc_macro]
+pub fn twice(input: TokenStream) -> TokenStream {
+    format!("({input}) * 2u32").parse().unwrap()
+}
+
+#[proc_macro_attribute]
+pub fn board_entry(_: TokenStream, item: TokenStream) -> TokenStream {
+    format!("#[inline] {item}").parse().unwrap()
+}
+
+#[proc_macro_derive(HasTimer)]
+pub fn timer(_: TokenStream) -> TokenStream {
+    "impl Clock { fn timer() -> u32 { 1000 } }".parse().unwrap()
+}
+""")
+    with (root / "Cargo.toml").open("a") as manifest:
+      manifest.write("""
+[dependencies]
+chip_macros = { path = "chip_macros" }
+
+[features]
+default = ["sensor"]
+sensor = []
+no-battery = []
+""")
+    setup = """use chip_macros::{board_entry, twice, HasTimer};
+
+macro_rules! ticks { ($n:expr) => { $n * 1000 } }
+
+#[derive(HasTimer)]
+struct Clock;
+
+#[board_entry]
+fn pulse() -> u32 { twice!(21) }
+
+#[cfg(feature = "no-battery")]
+fn mode() -> &'static str { "USB" }
+
+#[cfg(not(feature = "no-battery"))]
+fn mode() -> u32 { 123 }
+
+"""
     main = main.replace("    println!", """    let pin = answer;
     let mut fan = Controller { pin: pin };
     fan.set_duty(CountingMode::EdgeAlignedUp, 1_000);
+    let source = mode();
+    let state = Controller {
+        #[cfg(feature = "no-battery")]
+        pin: 0,
+        #[cfg(not(feature = "no-battery"))]
+        pin: fan.pin,
+    };
+    #[cfg(all(not(feature = "no-battery"), feature = "sensor"))]
+    { fan.set_duty(CountingMode::EdgeAlignedUp, 500); }
+    std::fs::write("mode.txt", format!("{source} {}", state.pin)).unwrap();
+    assert_eq!(Clock::timer(), ticks!(1));
+    assert_eq!(pulse(), twice!(21));
     println!""")
-    source.write_text("mod arithmetic;\nmod board;\nuse board::{Controller, CountingMode};\nuse arithmetic::add;\n\nfn main()" + main)
+    source.write_text("mod arithmetic;\nmod board;\nuse board::{Controller, CountingMode};\nuse arithmetic::add;\n" + setup + "fn main()" + main)
     (root / "build.rs").write_text("""fn main() {
     println!("cargo:rerun-if-changed=src/main.rs");
     if std::fs::read_to_string("src/main.rs").unwrap().contains("/* slow check */") {

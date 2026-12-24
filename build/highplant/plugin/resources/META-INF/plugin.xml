@@ -1,0 +1,48 @@
+<idea-plugin>
+  <id>io.highplant.@EDITION@</id>
+  <name>highplant-@EDITION@</name>
+  <version>@VERSION@</version>
+  <vendor url="https://github.com/littepointR/highplant">highplant</vendor>
+  <description>Language services, project tasks and LLDB for @LANG@.</description>
+  <idea-version since-build="263" until-build="263.*"/>
+  <depends>com.intellij.modules.platform</depends>
+  <depends>com.intellij.modules.lang</depends>
+  <depends>com.intellij.modules.xdebugger</depends>
+  <resource-bundle>messages.Highplant</resource-bundle>
+  <extensions defaultExtensionNs="com.intellij">
+    <platform.lsp.integrationProvider implementation="io.highplant.NativeLanguage"/>
+    <configurationType implementation="io.highplant.NativeType"/>
+    <programRunner implementation="io.highplant.NativeDebugRunner"/>
+    <postStartupActivity implementation="io.highplant.NativeProject"/>
+    <xdebugger.breakpointType implementation="io.highplant.NativeBreakpoint"/>
+  </extensions>
+  <actions>
+    <group id="Highplant.Menu" popup="true">
+      <add-to-group group-id="MainMenu" anchor="before" relative-to-action="ToolsMenu"/>
+      <action id="Highplant.New" class="io.highplant.NewWorkspace" icon="AllIcons.General.Add">
+        <add-to-group group-id="WelcomeScreen.QuickStart" anchor="last"/>
+      </action>
+      <separator/>
+      <action id="Highplant.Build" class="io.highplant.BuildAction" icon="AllIcons.Actions.Compile">
+        <keyboard-shortcut keymap="$default" first-keystroke="control alt shift F9"/>
+      </action>
+      <action id="Highplant.Run" class="io.highplant.RunAction" icon="AllIcons.Actions.Execute">
+        <keyboard-shortcut keymap="$default" first-keystroke="control alt shift F10"/>
+      </action>
+      <action id="Highplant.Debug" class="io.highplant.DebugAction" icon="AllIcons.Actions.StartDebugger">
+        <keyboard-shortcut keymap="$default" first-keystroke="control alt shift F8"/>
+      </action>
+      <action id="Highplant.Test" class="io.highplant.TestAction"/>
+      <action id="Highplant.Check" class="io.highplant.CheckAction"/>
+      <action id="Highplant.Format" class="io.highplant.FormatAction"/>
+      <action id="Highplant.Clean" class="io.highplant.CleanAction"/>
+      <separator/>
+      <action id="Highplant.Options" class="io.highplant.OptionsAction" icon="AllIcons.General.Settings"/>
+      <action id="Highplant.Restart" class="io.highplant.RestartAction"/>
+    </group>
+    <reference ref="Highplant.Menu">
+      <add-to-group group-id="ProjectViewPopupMenu" anchor="first"/>
+      <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+    </reference>
+  </actions>
+</idea-plugin>

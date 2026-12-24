@@ -1,0 +1,94 @@
+{
+  "cmake-linux-x64": {
+    "sha256": "2f766bb46367e5e0559fa33184653754bce044583a06014dcaebf8e6dff8a1f1",
+    "url": "https://files.pythonhosted.org/packages/f4/2e/cefc60143950ca1a8dda26d4c8484e6fc406db16e7ca098ebae549de35f9/cmake-3.31.10-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+  },
+  "cmake-macos-arm64": {
+    "sha256": "ad697643a00d9ba85179590a383c4f7401169b55ebf4b8b2938daf28c6bdeb6d",
+    "url": "https://files.pythonhosted.org/packages/99/3b/6ed408a99709808df4014bead522e075f0e8d1100e6d886eb5bc30fee04e/cmake-3.31.10-py3-none-macosx_10_10_universal2.whl"
+  },
+  "cmake-windows-x64": {
+    "sha256": "f1ea1fe826355560e8976c3d5794d9357444209bc0e0d56676c71e6a571fd474",
+    "url": "https://files.pythonhosted.org/packages/84/4b/e433ab430c580ec8e3d54cb2ec5c7ea76ae0b1e6ef2c2998c854f21d7780/cmake-3.31.10-py3-none-win_amd64.whl"
+  },
+  "format-linux-x64": {
+    "sha256": "c19d177badee30701cdfc7d943102a806bf8455bd5061efda2082f68752ef843",
+    "url": "https://files.pythonhosted.org/packages/1f/59/7b2f54f5ea4a46f6b89d9d514070202b5b75a7f7ca4c3da29376c1545bc3/clang_format-23.1.8-py2.py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
+  },
+  "format-macos-arm64": {
+    "sha256": "d2cf4a9b154dbd47f7524b534e2886a1e4b51f098257aac90a6e859155f08e83",
+    "url": "https://files.pythonhosted.org/packages/0b/89/ccf3e3ae9069052af3e4a5e464d473b94900cf4b287d60489e485d4a73b5/clang_format-23.1.8-py2.py3-none-macosx_11_0_arm64.whl"
+  },
+  "format-windows-x64": {
+    "sha256": "3d78c191de383c77c5e43d7405e15a2851220a1e2b99fb8626033612556d35f7",
+    "url": "https://files.pythonhosted.org/packages/8a/e1/810fcf95de967f8c47a9bdbc0f40193da8f18682d330a4f808f9e6d7c177/clang_format-23.1.8-py2.py3-none-win_amd64.whl"
+  },
+  "ninja-linux-x64": {
+    "sha256": "65a24341b5ac09fcadcc37082660be40a94174e51a937fabf6e2cae26225fa2c",
+    "url": "https://files.pythonhosted.org/packages/6e/53/ebfed7b689c338dd8ebeec9c0730c8d56821292f14e2536e5f3ef1a05744/ninja-1.13.2-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+  },
+  "ninja-macos-arm64": {
+    "sha256": "fd82e26c0706ad4ab88e5fdd26f3fab0a987a90f810160f6c322e752c6af298b",
+    "url": "https://files.pythonhosted.org/packages/b5/b8/90a9518f2264637084d6199bc20c2f3fb97fefc4c474d277720150c3bd6d/ninja-1.13.2-py3-none-macosx_10_9_universal2.whl"
+  },
+  "ninja-windows-x64": {
+    "sha256": "1293f4078278b70d0ee4b6cc8f3a9e030656c9b2f59909970343c4fe76070118",
+    "url": "https://files.pythonhosted.org/packages/3f/dd/3766b5f4d32e8a9b97d195496b0b01fbbe2e1a41669dab0cd6492a6ce199/ninja-1.13.2-py3-none-win_amd64.whl"
+  },
+  "cpp-linux-x64": {
+    "sha256": "e53b1a96196095faedb7642cf64964f7fb9ad4a0c1f00dd2c172a3d9dcbafdfd",
+    "url": "https://github.com/clangd/clangd/releases/download/23.1.0/clangd-linux-23.1.0.zip"
+  },
+  "cpp-macos-arm64": {
+    "sha256": "1082e6638223b785ca2daf0939f13afcd0bb95c84ee9a4bbaff4745365159253",
+    "url": "https://github.com/clangd/clangd/releases/download/23.1.0/clangd-mac-23.1.0.zip"
+  },
+  "cpp-windows-x64": {
+    "sha256": "23412a240756a162e7b98a282f36aa2a23a88db5ce16a0cbc4fef7253768c810",
+    "url": "https://github.com/clangd/clangd/releases/download/23.1.0/clangd-windows-23.1.0.zip"
+  },
+  "debugger-linux-x64": {
+    "sha256": "1cd7f386598022b51a5b93b9ffa23e812b23f519cfe1833384ec4bef4bfd1be1",
+    "url": "https://github.com/vadimcn/codelldb/releases/download/v1.12.3/codelldb-linux-x64.vsix"
+  },
+  "debugger-macos-arm64": {
+    "sha256": "2f114a990e1b368dd1dbd33c80c0e719767af2d228391ec0df0571c957f9ac91",
+    "url": "https://github.com/vadimcn/codelldb/releases/download/v1.12.3/codelldb-darwin-arm64.vsix"
+  },
+  "debugger-windows-x64": {
+    "sha256": "a916e509308dac817732f63ca604a8b93ed29cd16f38a2fa9f0b64ed58e8f51a",
+    "url": "https://github.com/vadimcn/codelldb/releases/download/v1.12.3/codelldb-win32-x64.vsix"
+  },
+  "idea": {
+    "sha256": "c10e8ba663ed4b50a1c5dd1aa9541f9527eb330431265141f513e8b4d5dae390",
+    "url": "https://www.jetbrains.com/intellij-repository/releases/com/jetbrains/intellij/idea/ideaIC/2026.3.2/ideaIC-2026.3.2.zip"
+  },
+  "python": {
+    "sha256": "89dbb42f3005f411324a4e7de2967cd4eee03ac2082d85a629ed365d5bd0770d",
+    "url": "https://www.jetbrains.com/intellij-repository/releases/com/jetbrains/intellij/pycharm/pycharmPC/2026.3.2/pycharmPC-2026.3.2.zip"
+  },
+  "runtime-linux-x64": {
+    "sha256": "305400942dd19c61dcec9b19f8dabe3d6f2e5db3bf35da265c1dc9a0c533f3cf",
+    "url": "https://cache-redirector.jetbrains.com/intellij-jbr/jbr-25.0.5.1-linux-x64-b635.117.tar.gz"
+  },
+  "runtime-macos-arm64": {
+    "sha256": "7261e0d8d1dd8902fa5dcf8b1019a8acfb798c0bcb4cc56c6b57810531c54bab",
+    "url": "https://cache-redirector.jetbrains.com/intellij-jbr/jbr-25.0.5.1-osx-aarch64-b635.117.tar.gz"
+  },
+  "runtime-windows-x64": {
+    "sha256": "d243188ebc0f57328734abb586b9abec7af0c4a6f603e6fb22b2ad385c159b1a",
+    "url": "https://cache-redirector.jetbrains.com/intellij-jbr/jbr-25.0.5.1-windows-x64-b635.117.tar.gz"
+  },
+  "rust-linux-x64": {
+    "sha256": "bd94a6cf8f3487179a19b5d3f398670ea21054b0e27c75ca69fae6f2dbd6c84c",
+    "url": "https://github.com/rust-lang/rust-analyzer/releases/download/2026-12-21/rust-analyzer-x86_64-unknown-linux-gnu.gz"
+  },
+  "rust-macos-arm64": {
+    "sha256": "eb71f5344cb3ab3c91ebd392390388d829c82fe2629a421871cc7247534aad7d",
+    "url": "https://github.com/rust-lang/rust-analyzer/releases/download/2026-12-21/rust-analyzer-aarch64-apple-darwin.gz"
+  },
+  "rust-windows-x64": {
+    "sha256": "7017954a289487bf62a7d72a95f122ad70278a24bbbb8914b30492bb73ab7138",
+    "url": "https://github.com/rust-lang/rust-analyzer/releases/download/2026-12-21/rust-analyzer-x86_64-pc-windows-msvc.zip"
+  }
+}

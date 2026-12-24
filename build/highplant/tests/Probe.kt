@@ -1,0 +1,227 @@
+// This test is loaded only into a disposable project in a separate IDE process.
+package io.highplant.tests
+
+import com.intellij.execution.ProgramRunnerUtil
+import com.intellij.execution.RunManager
+import com.intellij.execution.executors.DefaultDebugExecutor
+import com.intellij.execution.executors.DefaultRunExecutor
+import com.intellij.execution.process.ProcessEvent
+import com.intellij.execution.process.ProcessListener
+import com.intellij.execution.ui.RunContentManager
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.ActionUiKind
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.CommonDataKeys
+import com.intellij.openapi.actionSystem.impl.SimpleDataContext
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.WriteAction
+import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.FileEditorOpenRequest
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.startup.ProjectActivity
+import com.intellij.openapi.util.Key
+import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.platform.lsp.api.LspClientManager
+import com.intellij.platform.lsp.api.LspServerState
+import com.intellij.xdebugger.XDebuggerManager
+import com.intellij.xdebugger.XDebuggerUtil
+import com.intellij.xdebugger.evaluation.XDebuggerEvaluator
+import com.intellij.xdebugger.frame.XValue
+import com.intellij.xdebugger.frame.XValueNode
+import com.intellij.xdebugger.frame.XValuePlace
+import io.highplant.NativeBreakpoint
+import io.highplant.NativeLanguage
+import java.lang.reflect.Proxy
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.eclipse.lsp4j.CompletionParams
+import org.eclipse.lsp4j.DefinitionParams
+import org.eclipse.lsp4j.Position
+import org.eclipse.lsp4j.ReferenceContext
+import org.eclipse.lsp4j.ReferenceParams
+import org.eclipse.lsp4j.RenameParams
+
+class Probe : ProjectActivity {
+  private val output = Path.of(System.getProperty("highplant.test.output"))
+
+  private fun log(text: String) {
+    Files.writeString(output, text + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND)
+  }
+
+  override suspend fun execute(project: Project) {
+    val root = Path.of(System.getProperty("highplant.test.project"))
+    if (project.basePath?.let { Path.of(it) } != root) return
+    try {
+      withTimeout(300_000) { runProbe(project, root) }
+      log("SUCCESS")
+    }
+    catch (error: Throwable) {
+      log("FAILURE " + error.stackTraceToString())
+      throw error
+    }
+  }
+
+  private suspend fun runProbe(project: Project, root: Path) {
+    log("Project: " + project.basePath)
+    val rust = Files.exists(root.resolve("Cargo.toml"))
+    val source = root.resolve(if (rust) "src/main.rs" else if (Files.exists(root.resolve("main.c"))) "main.c" else "main.cpp")
+    val file = requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(source))
+    FileEditorManager.getInstance(project).openFile(file, FileEditorOpenRequest.withFocus(true))
+    withContext(Dispatchers.EDT) {
+      val type = XDebuggerUtil.getInstance().findBreakpointType(NativeBreakpoint::class.java)
+      val line = Files.readAllLines(source).indexOfFirst { it.contains("Hello from") }
+      check(type.canPutAt(file, line, project))
+      WriteAction.run<RuntimeException> {
+        XDebuggerManager.getInstance(project).breakpointManager.addLineBreakpoint(type, file.url, line, null)
+      }
+      log("Opened " + file.fileType.name + " with line breakpoint " + (line + 1))
+    }
+
+    val toolbar = if (source.fileName.toString() != "main.c") withTimeout(60_000) {
+      val manager = RunManager.getInstance(project)
+      while (manager.selectedConfiguration == null) delay(100)
+      requireNotNull(manager.selectedConfiguration).also {
+        check(it.type.id == "HighplantNative")
+        log("Run configuration " + it.name)
+      }
+    } else null
+    suspend fun invoke(id: String) {
+      val existing = withContext(Dispatchers.EDT) {
+        val manager = RunContentManager.getInstance(project)
+        val existing = manager.allDescriptors.mapNotNull { it.processHandler }
+        if (toolbar != null && (id == "Run" || id == "Debug")) {
+          val executor = if (id == "Run") DefaultRunExecutor.getRunExecutorInstance() else DefaultDebugExecutor.getDebugExecutorInstance()
+          ProgramRunnerUtil.executeConfiguration(toolbar, executor)
+        }
+        else {
+          val action = requireNotNull(ActionManager.getInstance().getAction("Highplant.$id"))
+          val context = SimpleDataContext.builder().add(CommonDataKeys.PROJECT, project).add(CommonDataKeys.VIRTUAL_FILE, file).build()
+          action.actionPerformed(AnActionEvent.createEvent(action, context, null, "HighplantTest", ActionUiKind.NONE, null))
+        }
+        log("Invoked $id")
+        existing
+      }
+      val handle = withTimeout(30_000) {
+        suspend fun handler() = withContext(Dispatchers.EDT) {
+          RunContentManager.getInstance(project).allDescriptors.mapNotNull { it.processHandler }.firstOrNull { it !in existing }
+        }
+        var process = handler()
+        while (process == null) {
+          delay(50)
+          process = handler()
+        }
+        process
+      }
+      handle.addProcessListener(object : ProcessListener {
+        override fun onTextAvailable(event: ProcessEvent, outputType: Key<*>) {
+          event.text?.trim()?.takeIf { it.isNotEmpty() }?.let { log("Console " + it.take(1024)) }
+        }
+      })
+      withTimeout(80_000) {
+        while (!handle.isProcessTerminated) delay(100)
+      }
+      log("$id exit " + handle.exitCode)
+      check(handle.exitCode == 0)
+    }
+
+    invoke("Run")
+    invoke("Test")
+    invoke("Check")
+    val manager = LspClientManager.getInstance(project)
+    val sourceLines = Files.readAllLines(source)
+    val line = sourceLines.indexOfFirst { it.contains("= add(") }
+    withTimeout(90_000) {
+      while (true) {
+        val client = manager.getClients(NativeLanguage::class.java).firstOrNull { it.state == LspServerState.Running }
+        if (client != null) try {
+          val document = client.getDocumentIdentifier(file)
+          val pos = Position(line, sourceLines[line].indexOf("add") + 1)
+          val definitions = client.sendRequest { it.textDocumentService.definition(DefinitionParams(document, pos)) }
+          if (definitions?.left?.isNotEmpty() == true || definitions?.right?.isNotEmpty() == true) {
+            log("Definition " + definitions.toString().take(320))
+            val completion = client.sendRequest { it.textDocumentService.completion(CompletionParams(document, pos)) }
+            val items = completion?.left ?: completion?.right?.items.orEmpty()
+            log("Completion " + items.map { it.label }.take(15))
+            if (items.any { it.label.trimStart().startsWith("add") }) {
+              val references = client.sendRequest {
+                it.textDocumentService.references(ReferenceParams(document, pos, ReferenceContext(true)))
+              }
+              if (references.orEmpty().size >= 2) {
+                val edits = client.sendRequest { it.textDocumentService.rename(RenameParams(document, pos, "sumValues")) }
+                val changes = edits?.changes.orEmpty().values.flatten() +
+                              edits?.documentChanges.orEmpty().flatMap { it.left?.edits.orEmpty() }.mapNotNull { it.left }
+                if (changes.count { it.newText == "sumValues" } >= 2) {
+                  log("References " + references?.size + ", rename edits " + changes.size)
+                  break
+                }
+              }
+            }
+          }
+        }
+        catch (response: org.eclipse.lsp4j.jsonrpc.ResponseErrorException) {
+          val transient = listOf("content modified", "non-added document", "server cancelled", "file not found")
+          if (transient.none { response.message.orEmpty().contains(it, ignoreCase = true) }) throw response
+        }
+        delay(500)
+      }
+    }
+    invoke("Debug")
+    val debugger = XDebuggerManager.getInstance(project)
+    withTimeout(45_000) {
+      while (debugger.currentSession?.isSuspended != true) delay(150)
+    }
+    val session = requireNotNull(debugger.currentSession)
+    val debugText = StringBuffer()
+    session.debugProcess.processHandler.addProcessListener(object : ProcessListener {
+      override fun onTextAvailable(event: ProcessEvent, outputType: Key<*>) {
+        debugText.append(event.text)
+      }
+    })
+    val pos = requireNotNull(session.currentPosition)
+    log("Stopped " + pos.file.name + ":" + (pos.line + 1))
+    check(pos.file == file && pos.line == sourceLines.indexOfFirst { it.contains("Hello from") })
+    val evaluated = CompletableDeferred<String>()
+    session.currentStackFrame!!.evaluator!!.evaluate("answer", object : XDebuggerEvaluator.XEvaluationCallback {
+      override fun errorOccurred(errorMessage: String) {
+        evaluated.completeExceptionally(IllegalStateException(errorMessage))
+      }
+      override fun evaluated(result: XValue) {
+        val node = Proxy.newProxyInstance(XValueNode::class.java.classLoader, arrayOf(XValueNode::class.java)) { _, method, args ->
+          if (method.name == "setPresentation") evaluated.complete(args!![2].toString())
+          if (method.name == "isObsolete") false else null
+        } as XValueNode
+        result.computePresentation(node, XValuePlace.TREE)
+      }
+    }, pos)
+    val value = withTimeout(10_000) { evaluated.await() }
+    log("Evaluated answer = $value")
+    check(value.contains("42"))
+    // LLDB can stop several times on the same Rust macro.
+    for (step in 1..8) {
+      val previous = session.suspendContext
+      withContext(Dispatchers.EDT) { session.stepOver(false) }
+      withTimeout(25_000) {
+        while (!session.isSuspended || session.suspendContext === previous) {
+          check(!session.isStopped) { "Program exited while stepping" }
+          delay(100)
+        }
+      }
+      val current = requireNotNull(session.currentPosition)
+      log("Step $step to " + current.file.name + ":" + (current.line + 1))
+      if (current.line != pos.line) break
+    }
+    check(session.currentPosition?.line != pos.line)
+    withContext(Dispatchers.EDT) { session.resume() }
+    withTimeout(10_000) { while (!session.isStopped) delay(100) }
+    log("Debug output " + debugText.toString().trim())
+    check(debugText.contains("Hello from highplant! 42"))
+    invoke("Format")
+  }
+}

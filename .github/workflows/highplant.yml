@@ -1,0 +1,167 @@
+name: highplant distributions
+
+on:
+  push:
+    branches: [release/highplant-0.1]
+    paths:
+      - .github/workflows/highplant.yml
+      - build/highplant/**
+  workflow_dispatch:
+
+concurrency:
+  group: highplant-release-0.1
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  GH_REPO: ${{ github.repository }}
+  TAG: v0.1.0
+  VERSION: 0.1.0
+
+jobs:
+  build:
+    if: github.repository == 'littepointR/highplant' && github.ref == 'refs/heads/release/highplant-0.1'
+    name: Build ${{ matrix.edition }} for ${{ matrix.platform }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        edition: [rust, cpp, java, kotlin, python]
+        platform: [linux-x64, windows-x64, macos-arm64]
+    env:
+      EDITION: ${{ matrix.edition }}
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - name: Require a release draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: build/highplant
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - uses: actions/setup-java@v5
+        if: matrix.edition == 'cpp' || matrix.edition == 'rust'
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Prepare the build tools
+        run: |
+          python -m pip install -r build/highplant/requirements.txt
+          if [[ "$PLATFORM" == windows-x64 ]]; then
+            go install github.com/akavel/rsrc@v0.10.2
+            echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          fi
+          (cd build/highplant/launcher && go test ./...)
+      - name: Build the portable package
+        run: |
+          python build/highplant/assemble.py --cache "$RUNNER_TEMP/cache" --output dist \
+            --edition "$EDITION" --platform "$PLATFORM"
+      - name: Test the Linux package
+        if: matrix.platform == 'linux-x64'
+        run: |
+          tar -xzf dist/*.tar.gz
+          python build/highplant/tests/smoke.py . "$EDITION"
+      - name: Test native projects in the IDE
+        if: matrix.platform == 'linux-x64' && (matrix.edition == 'cpp' || matrix.edition == 'rust')
+        run: |
+          if [[ "$EDITION" == rust ]]; then
+            rustup component add rust-src rustfmt clippy
+          fi
+          xvfb-run -a -s "-screen 0 1600x1000x24" python build/highplant/tests/integration.py \
+            --cache "$RUNNER_TEMP/cache" --home "highplant-$EDITION"
+      - name: Attach the package to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+          files=(dist/highplant-"$EDITION"-"$VERSION"-"$PLATFORM".*)
+          test "${#files[@]}" -eq 1
+          file="${files[0]}"
+          gh release upload "$TAG" "$file" --clobber
+          digest=$(gh api "repos/$GH_REPO/releases" | jq -r --arg file "${file##*/}" --arg tag "$TAG" \
+            '.[] | select(.draft and .tag_name == $tag) | .assets[] | select(.name == $file) | .digest')
+          test "$digest" = "sha256:$(sha256sum "$file" | cut -d ' ' -f 1)"
+
+  verify:
+    needs: build
+    name: Start ${{ matrix.edition }} on ${{ matrix.platform }}
+    runs-on: ${{ matrix.platform == 'windows-x64' && 'windows-latest' || 'macos-latest' }}
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [rust, cpp, java, kotlin, python]
+        platform: [windows-x64, macos-arm64]
+    env:
+      EDITION: ${{ matrix.edition }}
+      PLATFORM: ${{ matrix.platform }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: build/highplant/tests
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Download the package from the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+          gh release download "$TAG" -p "highplant-$EDITION-$VERSION-$PLATFORM.*" -D dist
+      - name: Unpack and start the IDE
+        run: |
+          python -c "import pathlib, shutil; file, = pathlib.Path('dist').iterdir(); shutil.unpack_archive(file, 'test install')"
+          python build/highplant/tests/smoke.py "test install" "$EDITION"
+
+  checksums:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Verify all file names and record the release digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+          gh api "repos/$GH_REPO/releases" | jq --arg tag "$TAG" '.[] | select(.tag_name == $tag and .draft)' > assets.json
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          runtime = "JetBrainsRuntime-25.0.5.1b635.117-sources.tar.gz"
+          expected = {runtime}
+          for name in ["rust", "cpp", "java", "kotlin", "python"]:
+              for suffix in ["linux-x64.tar.gz", "macos-arm64.tar.gz", "windows-x64.zip"]:
+                  expected.add(f"highplant-{name}-{os.environ['VERSION']}-{suffix}")
+          assets = json.loads(Path("assets.json").read_text())["assets"]
+          actual = {asset["name"]: asset["digest"] for asset in assets if asset["name"] != "SHA256SUMS"}
+          assert set(actual) == expected, expected ^ set(actual)
+          assert actual[runtime] == "sha256:81a3cc960fa134f3abc488280a769473a2f49186bcafa597a9f5aaefd4e69a89"
+          with Path("SHA256SUMS").open("w") as file:
+              for name, digest in sorted(actual.items()):
+                  assert re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
+                  print(digest[7:], name, sep="  ", file=file)
+          PY
+          cat SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS --clobber

@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.16)
+project(hello LANGUAGES C)
+add_executable(hello main.c)
+target_compile_features(hello PRIVATE c_std_11)
+enable_testing()
+add_test(NAME answer COMMAND hello)

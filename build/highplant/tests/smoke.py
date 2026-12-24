@@ -137,6 +137,8 @@ def smoke(root, edition):
   if mac:
     info = plistlib.loads((home / "Info.plist").read_bytes())
     assert info["CFBundleExecutable"] == name and info["CFBundleIdentifier"] == "io.highplant." + edition
+    assert info["LSMinimumSystemVersion"] == ("15.0" if edition == "rust" else "13.0")
+    assert int(platform.mac_ver()[0].split(".")[0]) >= int(info["LSMinimumSystemVersion"].split(".")[0])
     assert (resources / info["CFBundleIconFile"]).is_file()
   if windows:
     assert (home / f"bin/{name}.ico").is_file()

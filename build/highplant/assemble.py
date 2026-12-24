@@ -205,7 +205,7 @@ def layout(source, home, edition, target_os, arch):
       "CFBundleIdentifier": "io.highplant." + edition, "CFBundleIconFile": name + ".icns",
       "CFBundlePackageType": "APPL", "CFBundleShortVersionString": VERSION, "CFBundleVersion": VERSION,
       "NSHighResolutionCapable": True, "NSRequiresAquaSystemAppearance": False,
-      "LSMultipleInstancesProhibited": False, "LSMinimumSystemVersion": "12.0",
+      "LSMultipleInstancesProhibited": False, "LSMinimumSystemVersion": "15.0" if edition == "rust" else "13.0",
       "CFBundleDocumentTypes": [{"CFBundleTypeExtensions": EXTENSIONS[edition], "CFBundleTypeRole": "Editor",
                                  "CFBundleTypeName": EDITIONS[edition][1], "LSHandlerRank": "Alternate"}],
     }))

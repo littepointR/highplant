@@ -14,6 +14,8 @@ Five desktop IDEs share an open-source platform. Each edition has its own launch
 
 ## Start the IDE
 
+On Apple Silicon, use macOS 15 or later for Rust. The other editions require macOS 13 or later.
+
 1. Download one archive and verify its SHA-256 digest. Extract the entire archive.
 2. On Linux, run the matching program in `bin`. On Windows, open the matching `.exe` in `bin`.
    On macOS, open the `.app` bundle. These builds have no publisher signature or Apple notarization.

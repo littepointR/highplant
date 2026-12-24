@@ -15,7 +15,7 @@ import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from integration import check_editor
+from integration import check_editor, run_probe
 from smoke import debug_adapter, smoke
 
 
@@ -102,8 +102,11 @@ def main():
   cli.add_argument("version")
   cli.add_argument("platform")
   cli.add_argument("--editor", action="store_true", help="Run the editor tests on Windows or Linux.")
+  cli.add_argument("--rust-probe", type=Path, help="Test only the Rust archive with a compiled editor test.")
   cli.add_argument("--second-compiler", action="store_true", help="Repeat the C and C++ tests with MSVC or Clang.")
   args = cli.parse_args()
+  if args.rust_probe and (args.editor or args.second_compiler):
+    cli.error("Use --rust-probe by itself for a Rust release.")
   if args.second_compiler and (not args.editor or sys.platform not in ("win32", "linux")):
     cli.error("--second-compiler requires --editor on Windows or Linux.")
   with tempfile.TemporaryDirectory() as temp:
@@ -133,7 +136,8 @@ def verify_archives(args, tools):
   digests = {item["name"]: item["digest"] for item in entries}
   extension = ".zip" if args.platform == "windows-x64" else ".tar.gz"
   # The Kotlin edition supplies the compiler for both editor tests.
-  for edition in ("kotlin", "rust", "cpp", "java", "python"):
+  editions = ("rust",) if args.rust_probe else ("kotlin", "rust", "cpp", "java", "python")
+  for edition in editions:
     name = "highplant-" + edition
     archive = args.dist / f"{name}-{args.version}-{args.platform}{extension}"
     with archive.open("rb") as stream:
@@ -148,6 +152,8 @@ def verify_archives(args, tools):
       home = root / (name + ".app") / "Contents" if sys.platform == "darwin" else root / name
       if edition in ("rust", "cpp"):
         test_programs(home, edition, root)
+      if args.rust_probe:
+        run_probe(home, "rust", "rust", args.rust_probe, root / "editor")
       if args.editor:
         check_editor(home, edition, root / "editor", tools)
         if edition == "cpp" and args.second_compiler:

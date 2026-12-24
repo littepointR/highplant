@@ -17,6 +17,7 @@ import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
 import com.intellij.openapi.actionSystem.DataKey
 import com.intellij.openapi.actionSystem.ex.ActionUtil
+import com.intellij.openapi.actionSystem.impl.ActionButton
 import com.intellij.openapi.actionSystem.impl.SimpleDataContext
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
@@ -99,7 +100,9 @@ class Probe : ProjectActivity {
 
   private suspend fun checkEditor(project: Project, root: Path, file: VirtualFile, rust: Boolean) {
     val document = smartReadAction(project) {
-      check(ProjectRootManager.getInstance(project).projectSdk == null) { "A native project acquired a project SDK." }
+      val sdk = ProjectRootManager.getInstance(project).projectSdk
+      if (rust) check(sdk?.sdkType?.name == "Highplant Rust") { "Expected a Rust SDK. Got $sdk" }
+      else check(sdk == null) { "A C/C++ project acquired a project SDK." }
       requireNotNull(FileDocumentManager.getInstance().getDocument(file))
     }
     val editors = FileEditorManager.getInstance(project)
@@ -238,11 +241,15 @@ class Probe : ProjectActivity {
         log("Run configuration " + it.name)
       }
     } else null
-    suspend fun invoke(id: String, selected: Component? = null) {
+    suspend fun invoke(id: String, selected: Component? = null, button: ActionButton? = null) {
       val existing = withContext(Dispatchers.EDT) {
         val manager = RunContentManager.getInstance(project)
         val existing = manager.allDescriptors.mapNotNull { it.processHandler }
-        if (selected == null && toolbar != null && (id == "Run" || id == "Debug")) {
+        if (button != null) {
+          check(button.isEnabled && button.isShowing)
+          button.click()
+        }
+        else if (selected == null && toolbar != null && (id == "Run" || id == "Debug")) {
           val executor = if (id == "Run") DefaultRunExecutor.getRunExecutorInstance() else DefaultDebugExecutor.getDebugExecutorInstance()
           ProgramRunnerUtil.executeConfiguration(toolbar, executor)
         }
@@ -306,7 +313,14 @@ class Probe : ProjectActivity {
       }
       list
     }
-    invoke("Reload")
+    val rustChecks = if (rust) RustChecks(project, file, ::log) else null
+    if (rustChecks != null) {
+      val build = rustChecks.checkProject()
+      selectTarget("hello", 1)
+      log("Loaded the Cargo target without Reload")
+      invoke("Build", button = build)
+    }
+    else invoke("Reload")
     invoke("Build", selectTarget("hello", 1))
     invoke("Run")
     invoke("Test")
@@ -354,6 +368,7 @@ class Probe : ProjectActivity {
         delay(500)
       }
     }
+    rustChecks?.checkEditor()
     checkEditor(project, root, file, rust)
     invoke("Debug")
     val debugger = XDebuggerManager.getInstance(project)
@@ -441,9 +456,13 @@ class Probe : ProjectActivity {
     invoke("Format")
     if (source.fileName.toString() != "main.c") {
       if (rust) {
-        Files.createDirectories(root.resolve("src/bin"))
-        Files.writeString(root.resolve("src/bin/second.rs"),
+        Files.writeString(root.resolve("second.rs"),
                           """fn main() { std::fs::write("selected.txt", "second").unwrap(); }""")
+        val manifest = root.resolve("Cargo.toml")
+        Files.writeString(manifest, "\n[[bin]]\nname = \"second\"\npath = \"second.rs\"\n", StandardOpenOption.APPEND)
+        LocalFileSystem.getInstance().refreshAndFindFileByNioFile(manifest)?.refresh(false, false)
+        selectTarget("second", 2)
+        log("Refreshed the targets after a manifest change")
       }
       else {
         Files.writeString(root.resolve("second.cpp"), """#include <fstream>
@@ -456,6 +475,7 @@ int main() { std::ofstream("selected.txt") << "second"; }
       invoke("Run", selectTarget("second", 2))
       check(Files.readString(root.resolve("selected.txt")) == "second")
       log("Ran the selected target in a project with two executables")
+      rustChecks?.checkSettings()
     }
   }
 }

@@ -29,8 +29,8 @@ def compile_probe(cache, plugin, probe):
   args = kotlin_compiler(cache)
   if plugin:
     args[args.index("-classpath") + 1] += os.pathsep + str(plugin)
-  source = "Probe.kt" if plugin else "LanguageProbe.kt"
-  subprocess.run(args + [BASE / "tests" / source, "-d", probe], check=True)
+  sources = ["Probe.kt", "RustChecks.kt"] if plugin else ["LanguageProbe.kt"]
+  subprocess.run(args + [BASE / "tests" / source for source in sources] + ["-d", probe], check=True)
 
 
 def check_editor(home, edition, work, tools, compiler_env=None):
@@ -45,10 +45,11 @@ def check_editor(home, edition, work, tools, compiler_env=None):
     if native:
       classes.append(home / f"plugins/{home.name}/lib/{home.name}.jar")
     classpath = os.pathsep.join(path.relative_to(home).as_posix() for path in classes)
-    source = Path(__file__).resolve().with_name("Probe.kt" if native else "LanguageProbe.kt")
+    directory = Path(__file__).resolve().parent
+    sources = [directory / "Probe.kt", directory / "RustChecks.kt"] if native else [directory / "LanguageProbe.kt"]
     subprocess.run([java, "-Xmx1900m", "--enable-native-access=ALL-UNNAMED", "--sun-misc-unsafe-memory-access=allow",
                     f"-Dkotlin.home={compiler}", "-jar", compiler / "lib/kotlin-compiler.jar",
-                    "-jvm-target", "21", "-classpath", classpath, source, "-d", probe],
+                    "-jvm-target", "21", "-classpath", classpath, *sources, "-d", probe],
                    check=True, cwd=home, timeout=200)
   for language in (["cpp", "c"] if edition == "cpp" else [edition]):
     run_probe(home, edition, language, probe, work / language, compiler_env)
@@ -71,7 +72,18 @@ def split_sample(root, language):
     source = root / "src/main.rs"
     function, main = source.read_text().split("fn main()", 1)
     (root / "src/arithmetic.rs").write_text("pub " + function)
-    source.write_text("mod arithmetic;\nuse arithmetic::add;\n\nfn main()" + main)
+    (root / "src/board").mkdir()
+    (root / "src/board/mod.rs").write_text("""pub enum CountingMode { EdgeAlignedUp }
+pub struct Controller { pub pin: i32 }
+impl Controller {
+    pub fn set_duty(&mut self, _mode: CountingMode, duty: i32) { self.pin = duty; }
+}
+""")
+    main = main.replace("    println!", """    let pin = answer;
+    let mut fan = Controller { pin: pin };
+    fan.set_duty(CountingMode::EdgeAlignedUp, 1_000);
+    println!""")
+    source.write_text("mod arithmetic;\nmod board;\nuse board::{Controller, CountingMode};\nuse arithmetic::add;\n\nfn main()" + main)
     (root / "build.rs").write_text("""fn main() {
     println!("cargo:rerun-if-changed=src/main.rs");
     if std::fs::read_to_string("src/main.rs").unwrap().contains("/* slow check */") {

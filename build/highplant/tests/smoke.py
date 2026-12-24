@@ -180,6 +180,16 @@ def smoke(root, edition):
       descriptor = XML.fromstring(jar.read("META-INF/plugin.xml"))
       assert descriptor.findtext("id") == "io.highplant." + edition
       assert descriptor.find("extensions/toolWindow").get("id") == ("Cargo" if edition == "rust" else "CMake")
+      if edition == "rust":
+        assert (home / "license/IntelliJ-Rust.txt").is_file()
+        assert descriptor.find("extensions/fileType[@language='Rust']").get("extensions") == "rs"
+        assert descriptor.find("extensions/sdkType").get("implementation") == "io.highplant.RustSdkType"
+        for item in ("icons/rust.svg", "icons/rust_dark.svg", "io/highplant/rust/RustParser.class",
+                     "colorSchemes/RustDefault.xml", "colorSchemes/RustDarcula.xml"):
+          assert jar.getinfo(item).file_size > 0
+      if edition == "cpp":
+        assert descriptor.find("extensions/fileType[@language='Rust']") is None
+        assert "io/highplant/rust/RustParser.class" not in jar.namelist()
       assert not any("/tests/" in path for path in jar.namelist())
   with tempfile.TemporaryDirectory() as tmp:
     options = Path(tmp) / "test.vmoptions"

@@ -170,14 +170,31 @@ fn mode() -> u32 { 123 }
       build.write("target_include_directories(hello PRIVATE calculator)\n")
 
 
+def check_server_exit(content):
+  before, closed, after = content.partition("Highplant test project closed")
+  events = [line for line in before.splitlines() if "NativeServer@" in line]
+  started = sum("LSP server process started:" in line for line in events)
+  exited = sum("LSP server process terminated." in line for line in events)
+  if not closed or not started or started != exited:
+    raise RuntimeError(f"Before project close, {started} language servers started and {exited} stopped. Close event: {bool(closed)}")
+  late = any("NativeServer@" in line and "LSP server process" in line for line in after.splitlines())
+  if "Language servers still active on project close" in before or late:
+    raise RuntimeError("A language server outlived the test project.")
+  print(f"All {exited} language servers stopped before the project closed.", flush=True)
+
+
 def run_probe(home, edition, language, probe, work, compiler_env=None):
   name = "highplant-" + edition
   program = home / "bin" / (name + ".exe" if os.name == "nt" else name)
   root = work / ("test project " + language)
   plugin = work / "plugins/probe/lib/probe.jar"
   plugin.parent.mkdir(parents=True)
+  listener = ""
   if edition in NATIVE:
     dependency, activity = f"io.highplant.{edition}", "Probe"
+    listener = """<applicationListeners>
+        <listener class="io.highplant.tests.CloseProbe" topic="com.intellij.openapi.project.ProjectCloseListener"/>
+      </applicationListeners>"""
     source = {"cpp": "main.cpp", "c": "main.c", "rust": "src/main.rs"}[language]
     extract_sample(home, name, language, root)
     split_sample(root, language)
@@ -195,6 +212,7 @@ def run_probe(home, edition, language, probe, work, compiler_env=None):
       <vendor>highplant</vendor>
       <depends>{dependency}</depends>
       <depends>com.intellij.modules.platform</depends>
+      {listener}
       <extensions defaultExtensionNs="com.intellij">
         <postStartupActivity implementation="io.highplant.tests.{activity}"/>
       </extensions>
@@ -255,6 +273,8 @@ def run_probe(home, edition, language, probe, work, compiler_env=None):
                 print(line, flush=True)
             if " SEVERE " in content:
               raise RuntimeError("The IDE logged a severe error.")
+            if edition in NATIVE:
+              check_server_exit(content)
             print("Closed the editor for", language, flush=True)
             return
         if process.poll() is not None:

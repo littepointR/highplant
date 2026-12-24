@@ -69,16 +69,27 @@ internal data class Settings(
 }
 
 internal enum class Task {
-  BUILD, RUN, DEBUG, TEST, CHECK, FORMAT, CLEAN
+  BUILD, RUN, DEBUG, TEST, CHECK, FORMAT, CLEAN, RELOAD
 }
 
 internal data class Program(val name: String, val executable: Path)
+
+internal data class NativeTarget(
+  val name: String,
+  val kind: String,
+  val packageName: String?,
+  val source: Path?,
+  val executable: Path? = null,
+) {
+  val runnable: Boolean get() = kind in setOf("bin", "example", "EXECUTABLE")
+}
 
 internal class BuildPlan(
   val root: Path,
   val selected: Path?,
   val settings: Settings,
   val task: Task,
+  private val focus: NativeTarget? = null,
 ) {
   private val dir = settings.buildDir(root)
   val cargo = rust && Files.isRegularFile(root.resolve("Cargo.toml"))
@@ -88,13 +99,15 @@ internal class BuildPlan(
   fun needsReload(): Boolean = cmake && !hadDatabase && Files.isRegularFile(database)
 
   private val singleOutput = root.resolve(".highplant").resolve(if (SystemInfo.isWindows) "main.exe" else "main")
-  private val target = settings.target
+  private val target = focus?.name ?: settings.target
   private val args = ParametersListUtil.parse(settings.args)
   private val rustPrograms = mutableSetOf<Program>()
+  private val cargoTargets = mutableListOf<NativeTarget>()
 
   fun commands(): List<List<String>> = when {
     cargo -> rustCommands()
     cmake -> cmakeCommands()
+    task == Task.RELOAD -> error(Text.msg("targets.manifest"))
     else -> fileCommands()
   }
 
@@ -107,8 +120,14 @@ internal class BuildPlan(
       Task.CLEAN -> cmd.add("clean")
       Task.TEST -> cmd.add("test")
       Task.RUN -> cmd.add("run")
+      Task.RELOAD -> cmd.addAll(listOf("metadata", "--offline", "--no-deps", "--format-version", "1"))
     }
-    if (target.isNotBlank() && task in setOf(Task.BUILD, Task.RUN, Task.DEBUG)) {
+    if (focus != null && task in setOf(Task.BUILD, Task.RUN, Task.DEBUG, Task.TEST)) {
+      focus.packageName?.let { cmd.addAll(listOf("--package", it)) }
+      if (focus.kind == "lib") cmd.add("--lib")
+      else cmd.addAll(listOf("--" + focus.kind, focus.name))
+    }
+    else if (target.isNotBlank() && task in setOf(Task.BUILD, Task.RUN, Task.DEBUG)) {
       cmd.addAll(listOf("--bin", target))
     }
     if (task == Task.DEBUG) cmd.add("--message-format=json-render-diagnostics")
@@ -139,6 +158,7 @@ internal class BuildPlan(
       Task.TEST -> listOf(configure, build, listOf(settings.executable("ctest"), "--test-dir", dir.toString(),
                                                    "-C", "Debug", "--output-on-failure", "--no-tests=error"))
       Task.CHECK -> listOf(configure, checkFile())
+      Task.RELOAD -> listOf(configure)
       else -> listOf(configure, build)
     }
   }
@@ -195,17 +215,31 @@ internal class BuildPlan(
   }
 
   fun recordCargoOutput(line: String): Boolean {
-    if (!cargo || task != Task.DEBUG || !line.startsWith("{")) return false
+    if (!cargo || !line.startsWith("{")) return false
     val obj = try {
       JsonParser.parseString(line).asJsonObject
     }
     catch (_: com.google.gson.JsonParseException) {
       return false
     }
+    if (task == Task.RELOAD && obj.has("packages")) {
+      for (pkg in obj.getAsJsonArray("packages").map { it.asJsonObject }) {
+        for (item in pkg.getAsJsonArray("targets").map { it.asJsonObject }) {
+          val kind = item.getAsJsonArray("kind").firstOrNull()?.asString ?: continue
+          val flag = when (kind) {
+            "bin", "example", "test", "bench" -> kind
+            "lib", "rlib", "cdylib", "dylib", "staticlib", "proc-macro" -> "lib"
+            else -> continue
+          }
+          cargoTargets.add(NativeTarget(item["name"].asString, flag, pkg["name"].asString, Path.of(item["src_path"].asString)))
+        }
+      }
+      return true
+    }
     val reason = obj["reason"]?.asString ?: return false
     if (reason == "compiler-artifact" && obj["executable"]?.isJsonPrimitive == true) {
       val item = obj.getAsJsonObject("target")
-      if (item.getAsJsonArray("kind").any { it.asString == "bin" }) {
+      if (item.getAsJsonArray("kind").any { it.asString == "bin" || it.asString == "example" }) {
         rustPrograms.add(Program(item["name"].asString, Path.of(obj["executable"].asString)))
       }
     }
@@ -215,13 +249,15 @@ internal class BuildPlan(
   fun programs(): List<Program> {
     val programs = when {
       cargo -> rustPrograms.toList()
-      cmake -> cmakePrograms()
+      cmake -> cmakeTargets().mapNotNull { item -> item.executable?.let { Program(item.name, it) } }
       else -> listOf(Program("main", singleOutput))
     }
     return programs.filter { Files.isRegularFile(it.executable) && (target.isBlank() || it.name == target || (!cargo && !cmake)) }
   }
 
-  private fun cmakePrograms(): List<Program> {
+  fun targets(): List<NativeTarget> = if (cmake) cmakeTargets() else cargoTargets.toList()
+
+  private fun cmakeTargets(): List<NativeTarget> {
     val reply = dir.resolve(".cmake/api/v1/reply")
     fun read(path: Path): JsonObject = JsonParser.parseString(Files.readString(path)).asJsonObject
     fun entry(file: String): JsonObject {
@@ -236,9 +272,15 @@ internal class BuildPlan(
     val config = configs.firstOrNull { it.asJsonObject["name"].asString == "Debug" } ?: configs.first()
     return config.asJsonObject.getAsJsonArray("targets").mapNotNull { item ->
       val meta = entry(item.asJsonObject["jsonFile"].asString)
-      if (meta["type"].asString != "EXECUTABLE") return@mapNotNull null
-      val output = meta.getAsJsonArray("artifacts").first().asJsonObject["path"].asString
-      Program(meta["name"].asString, dir.resolve(output).normalize())
+      val kind = meta["type"].asString
+      if (kind == "UTILITY") return@mapNotNull null
+      val output = if (kind == "EXECUTABLE") {
+        meta.getAsJsonArray("artifacts")?.firstOrNull()?.asJsonObject?.get("path")?.asString?.let { dir.resolve(it).normalize() }
+      }
+      else null
+      val source = meta.getAsJsonArray("sources")?.firstOrNull { it.asJsonObject["isGenerated"]?.asBoolean != true }
+        ?.asJsonObject?.get("path")?.asString?.let { root.resolve(it).normalize() }
+      NativeTarget(meta["name"].asString, kind, null, source, output)
     }
   }
 }

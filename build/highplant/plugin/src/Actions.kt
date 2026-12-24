@@ -19,13 +19,18 @@ import com.intellij.openapi.application.EDT
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory
 import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.FileEditorOpenRequest
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.openapi.ui.Messages
+import com.intellij.openapi.ui.TextFieldWithBrowseButton
 import com.intellij.openapi.ui.ValidationInfo
 import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.platform.lsp.api.LspClientManager
 import com.intellij.ui.dsl.builder.panel
 import com.intellij.util.execution.ParametersListUtil
@@ -40,6 +45,7 @@ import javax.swing.JTextField
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
@@ -101,7 +107,9 @@ internal class RestartAction : DumbAwareAction() {
 internal class NewWorkspace : DumbAwareAction() {
   override fun actionPerformed(e: AnActionEvent) {
     val project = e.project
-    val location = JTextField(Path.of(System.getProperty("user.home"), "highplant-projects", "hello").toString(), 45)
+    val defaultPath = Path.of(System.getProperty("user.home"), "highplant-projects", "hello")
+    val location = TextFieldWithBrowseButton(JTextField(defaultPath.toString(), 45))
+    location.addBrowseFolderListener(project, FileChooserDescriptorFactory.createSingleFolderDescriptor())
     val kind = JComboBox(arrayOf("C++", "C"))
     val dialog = object : DialogWrapper(project) {
       init {
@@ -122,8 +130,10 @@ internal class NewWorkspace : DumbAwareAction() {
         withContext(Dispatchers.IO) {
           val root = Path.of(path)
           require(root.isAbsolute) { Text.msg("settings.absolute") }
-          createExample(root, c)
-          ProjectUtil.openOrImport(root)
+          val source = createExample(root, c)
+          val opened = ProjectUtil.openOrImport(root) ?: return@withContext
+          val file = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(source) ?: return@withContext
+          FileEditorManager.getInstance(opened).openFile(file, FileEditorOpenRequest.withFocus(true))
         }
       }
       catch (ex: CancellationException) {
@@ -136,7 +146,7 @@ internal class NewWorkspace : DumbAwareAction() {
   }
 }
 
-internal fun createExample(root: Path, c: Boolean) {
+internal fun createExample(root: Path, c: Boolean): Path {
   Files.createDirectories(root)
   require(Files.list(root).use { it.findAny().isEmpty }) { Text.msg("workspace.empty") }
   val folder = if (rust) "rust" else if (c) "c" else "cpp"
@@ -147,6 +157,7 @@ internal fun createExample(root: Path, c: Boolean) {
     val data = requireNotNull(NewWorkspace::class.java.getResourceAsStream("/examples/$folder/$file")).use { it.readBytes() }
     Files.write(dest, data, StandardOpenOption.CREATE_NEW)
   }
+  return root.resolve(files.last())
 }
 
 internal class BuildAction : ToolAction(Task.BUILD)
@@ -156,12 +167,15 @@ internal class TestAction : ToolAction(Task.TEST)
 internal class FormatAction : ToolAction(Task.FORMAT)
 internal class CleanAction : ToolAction(Task.CLEAN)
 internal class CheckAction : ToolAction(Task.CHECK)
+internal class ReloadAction : ToolAction(Task.RELOAD)
 
 internal abstract class ToolAction(private val task: Task) : DumbAwareAction() {
   override fun getActionUpdateThread() = ActionUpdateThread.BGT
 
   override fun update(e: AnActionEvent) {
-    e.presentation.isEnabled = e.project?.basePath != null
+    val target = e.getData(SELECTED_TARGET)
+    val canExecute = task !in setOf(Task.RUN, Task.DEBUG) || target?.runnable != false
+    e.presentation.isEnabled = e.project?.basePath != null && canExecute
   }
 
   override fun actionPerformed(e: AnActionEvent) {
@@ -170,7 +184,7 @@ internal abstract class ToolAction(private val task: Task) : DumbAwareAction() {
     val root = project.basePath ?: return message(project, Text.msg("workspace.open"))
     val active = e.getData(CommonDataKeys.VIRTUAL_FILE)?.takeIf { it.isInLocalFileSystem }?.toNioPath()
     FileDocumentManager.getInstance().saveAllDocuments()
-    val plan = BuildPlan(Path.of(root), active, Settings.load(project), task)
+    val plan = BuildPlan(Path.of(root), active, Settings.load(project), task, e.getData(SELECTED_TARGET))
     startTask(project, plan, e.presentation.text ?: Text.msg("workspace.tool"))
   }
 }
@@ -185,7 +199,9 @@ private fun startTask(project: Project, plan: BuildPlan, label: String) {
 }
 
 @Service(Service.Level.PROJECT)
-internal class NativeTasks(val scope: CoroutineScope)
+internal class NativeTasks(val scope: CoroutineScope) {
+  val targets = MutableStateFlow<List<NativeTarget>?>(null)
+}
 
 internal fun prepareTask(project: Project, plan: BuildPlan, label: String): DefaultExecutionResult {
   val scope = project.service<NativeTasks>().scope
@@ -206,6 +222,16 @@ private fun runTask(scope: CoroutineScope, project: Project, plan: BuildPlan, la
       if (plan.task == Task.FORMAT) LocalFileSystem.getInstance().refresh(true)
       if (result != 0) return@launch
       if (plan.needsReload()) restart(project)
+      if (plan.task == Task.RELOAD || (plan.cmake && plan.task in setOf(Task.BUILD, Task.RUN, Task.DEBUG, Task.TEST))) {
+        val targets = plan.targets()
+        project.service<NativeTasks>().targets.value = targets
+        if (plan.task == Task.RELOAD) {
+          handler.notifyTextAvailable(Text.msg("targets.loaded", targets.size) + "\n", ProcessOutputTypes.SYSTEM)
+          withContext(Dispatchers.EDT) {
+            ToolWindowManager.getInstance(project).getToolWindow(Text.msg("workspace.tool"))?.show()
+          }
+        }
+      }
       if (plan.task != Task.DEBUG && (plan.task != Task.RUN || plan.cargo)) return@launch
       val programs = plan.programs()
       require(programs.isNotEmpty()) { Text.msg("console.none") }
@@ -299,7 +325,7 @@ private class BuildHandler(private val plan: BuildPlan, private val start: (Buil
     if (cancelled) destroyProcessImpl()
     try {
       child.inputStream.bufferedReader().use { stream ->
-        if (plan.cargo && plan.task == Task.DEBUG) {
+        if (plan.cargo && plan.task in setOf(Task.DEBUG, Task.RELOAD)) {
           stream.forEachLine { if (!plan.recordCargoOutput(it)) notifyTextAvailable("$it\n", ProcessOutputTypes.STDOUT) }
         }
         else {

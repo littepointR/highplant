@@ -14,14 +14,18 @@
     <configurationType implementation="io.highplant.NativeType"/>
     <programRunner implementation="io.highplant.NativeDebugRunner"/>
     <postStartupActivity implementation="io.highplant.NativeProject"/>
+    <toolWindow id="@TOOL@" anchor="right" icon="AllIcons.Nodes.ModuleGroup"
+                factoryClass="io.highplant.TargetWindow"/>
     <xdebugger.breakpointType implementation="io.highplant.NativeBreakpoint"/>
   </extensions>
   <actions>
     <group id="Highplant.Menu" popup="true">
       <add-to-group group-id="MainMenu" anchor="before" relative-to-action="ToolsMenu"/>
       <action id="Highplant.New" class="io.highplant.NewWorkspace" icon="AllIcons.General.Add">
-        <add-to-group group-id="WelcomeScreen.QuickStart" anchor="last"/>
+        <add-to-group group-id="WelcomeScreen.QuickStart" anchor="first"/>
+        <add-to-group group-id="NewProjectOrModuleGroup" anchor="first"/>
       </action>
+      <action id="Highplant.Reload" class="io.highplant.ReloadAction" icon="AllIcons.Actions.Refresh"/>
       <separator/>
       <action id="Highplant.Build" class="io.highplant.BuildAction" icon="AllIcons.Actions.Compile">
         <keyboard-shortcut keymap="$default" first-keystroke="control alt shift F9"/>
@@ -32,7 +36,7 @@
       <action id="Highplant.Debug" class="io.highplant.DebugAction" icon="AllIcons.Actions.StartDebugger">
         <keyboard-shortcut keymap="$default" first-keystroke="control alt shift F8"/>
       </action>
-      <action id="Highplant.Test" class="io.highplant.TestAction"/>
+      <action id="Highplant.Test" class="io.highplant.TestAction" icon="AllIcons.Actions.RunAll"/>
       <action id="Highplant.Check" class="io.highplant.CheckAction"/>
       <action id="Highplant.Format" class="io.highplant.FormatAction"/>
       <action id="Highplant.Clean" class="io.highplant.CleanAction"/>

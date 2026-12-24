@@ -8,10 +8,12 @@ import com.intellij.execution.executors.DefaultRunExecutor
 import com.intellij.execution.process.ProcessEvent
 import com.intellij.execution.process.ProcessListener
 import com.intellij.execution.ui.RunContentManager
+import com.intellij.ide.DataManager
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionUiKind
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
+import com.intellij.openapi.actionSystem.DataKey
 import com.intellij.openapi.actionSystem.impl.SimpleDataContext
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
@@ -22,6 +24,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.startup.ProjectActivity
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.platform.lsp.api.LspClientManager
 import com.intellij.platform.lsp.api.LspServerState
 import com.intellij.xdebugger.XDebuggerManager
@@ -32,10 +35,13 @@ import com.intellij.xdebugger.frame.XValueNode
 import com.intellij.xdebugger.frame.XValuePlace
 import io.highplant.NativeBreakpoint
 import io.highplant.NativeLanguage
+import java.awt.Component
+import java.awt.Container
 import java.lang.reflect.Proxy
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
+import javax.swing.JList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -92,17 +98,19 @@ class Probe : ProjectActivity {
         log("Run configuration " + it.name)
       }
     } else null
-    suspend fun invoke(id: String) {
+    suspend fun invoke(id: String, selected: Component? = null) {
       val existing = withContext(Dispatchers.EDT) {
         val manager = RunContentManager.getInstance(project)
         val existing = manager.allDescriptors.mapNotNull { it.processHandler }
-        if (toolbar != null && (id == "Run" || id == "Debug")) {
+        if (selected == null && toolbar != null && (id == "Run" || id == "Debug")) {
           val executor = if (id == "Run") DefaultRunExecutor.getRunExecutorInstance() else DefaultDebugExecutor.getDebugExecutorInstance()
           ProgramRunnerUtil.executeConfiguration(toolbar, executor)
         }
         else {
           val action = requireNotNull(ActionManager.getInstance().getAction("Highplant.$id"))
-          val context = SimpleDataContext.builder().add(CommonDataKeys.PROJECT, project).add(CommonDataKeys.VIRTUAL_FILE, file).build()
+          val context = if (selected != null) DataManager.getInstance().getDataContext(selected)
+                        else SimpleDataContext.builder().add(CommonDataKeys.PROJECT, project).add(CommonDataKeys.VIRTUAL_FILE, file).build()
+          if (selected != null) check(DataKey.create<Any>("highplant.native.target").getData(context) != null)
           action.actionPerformed(AnActionEvent.createEvent(action, context, null, "HighplantTest", ActionUiKind.NONE, null))
         }
         log("Invoked $id")
@@ -131,6 +139,30 @@ class Probe : ProjectActivity {
       check(handle.exitCode == 0)
     }
 
+    suspend fun selectTarget(name: String, count: Int) = withTimeout(45_000) {
+      fun targetList(node: Component): JList<*>? {
+        if (node is JList<*> && node.model.size == count) {
+          val index = (0 until count).firstOrNull { i -> node.model.getElementAt(i).toString().contains("name=$name,") }
+          if (index != null) {
+            node.selectedIndex = index
+            return node
+          }
+        }
+        return (node as? Container)?.components?.firstNotNullOfOrNull { targetList(it) }
+      }
+      suspend fun list() = withContext(Dispatchers.EDT) {
+        val view = ToolWindowManager.getInstance(project).getToolWindow(if (rust) "Cargo" else "CMake")
+        view?.contentManager?.contents?.firstNotNullOfOrNull { targetList(it.component) }
+      }
+      var list = list()
+      while (list == null) {
+        delay(100)
+        list = list()
+      }
+      list
+    }
+    invoke("Reload")
+    invoke("Build", selectTarget("hello", 1))
     invoke("Run")
     invoke("Test")
     invoke("Check")
@@ -223,5 +255,22 @@ class Probe : ProjectActivity {
     log("Debug output " + debugText.toString().trim())
     check(debugText.contains("Hello from highplant! 42"))
     invoke("Format")
+    if (source.fileName.toString() != "main.c") {
+      if (rust) {
+        Files.createDirectories(root.resolve("src/bin"))
+        Files.writeString(root.resolve("src/bin/second.rs"),
+                          """fn main() { std::fs::write("selected.txt", "second").unwrap(); }""")
+      }
+      else {
+        Files.writeString(root.resolve("second.cpp"), """#include <fstream>
+int main() { std::ofstream("selected.txt") << "second"; }
+""")
+        Files.writeString(root.resolve("CMakeLists.txt"), "\nadd_executable(second second.cpp)\n", StandardOpenOption.APPEND)
+      }
+      invoke("Reload")
+      invoke("Run", selectTarget("second", 2))
+      check(Files.readString(root.resolve("selected.txt")) == "second")
+      log("Ran the selected target in a project with two executables")
+    }
   }
 }

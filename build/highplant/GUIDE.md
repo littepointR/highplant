@@ -35,11 +35,21 @@ To compile one file, open its directory and select it. The IDE looks for a C or 
 
 ## Native tools
 
-Use **Find Action** to locate **New Cargo Project** or **New CMake Project**.
-Choose a new or empty directory. The examples include a test.
+Select **New** on the home screen. Choose **New Cargo Project** or **New CMake Project**.
+You can also use **Find Action** to locate these commands.
+Choose a new or empty directory. The IDE opens the source file. Each example includes a test.
 Only trust a project if you trust its build scripts. The IDE can run project code during code analysis.
 The language server starts when you open a matching source file in a trusted local project.
 Use **Restart Language Server** after a toolchain change.
+
+### Work with multiple targets
+
+Use **Cargo → Reload Cargo Project** or **CMake → Reload CMake Project**.
+The Cargo command reads the local workspace metadata. The CMake command configures the build.
+The **Targets** view lists the results. Double-click a target to open its source file.
+Select a row and use the buttons above the list to build, run or debug that target.
+Libraries support the build command. Cargo can run tests for an individual target.
+Use **Reload** after adding or removing targets.
 
 Select **Toolchain and Run Settings** to set a tool directory, select a target or pass program arguments.
 Use the toolbar to run or debug the first configuration. Add other configurations under **Run → Edit Configurations**.

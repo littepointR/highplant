@@ -2,6 +2,7 @@
 package io.highplant
 
 import com.intellij.execution.ExecutionException
+import com.intellij.execution.ExecutionManager
 import com.intellij.execution.Executor
 import com.intellij.execution.RunManager
 import com.intellij.execution.configurations.ConfigurationFactory
@@ -11,13 +12,16 @@ import com.intellij.execution.configurations.RunConfigurationBase
 import com.intellij.execution.configurations.RunConfigurationOptions
 import com.intellij.execution.configurations.RunProfile
 import com.intellij.execution.configurations.RunProfileState
+import com.intellij.execution.configurations.RunnerSettings
 import com.intellij.execution.executors.DefaultDebugExecutor
-import com.intellij.execution.runners.DefaultProgramRunner
 import com.intellij.execution.runners.ExecutionEnvironment
+import com.intellij.execution.runners.ProgramRunner
+import com.intellij.execution.runners.RunContentBuilder
 import com.intellij.icons.AllIcons
 import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.ide.util.PropertiesComponent
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.options.SettingsEditor
 import com.intellij.openapi.project.Project
@@ -29,6 +33,7 @@ import javax.swing.JComponent
 import javax.swing.JTextField
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.jetbrains.concurrency.resolvedPromise
 
 internal class NativeType : ConfigurationTypeBase(
   "HighplantNative", Text.msg("workspace.tool"), Text.msg("run.description"), AllIcons.Actions.Execute
@@ -88,10 +93,19 @@ internal class NativeConfiguration(project: Project, factory: ConfigurationFacto
   }
 }
 
-internal class NativeDebugRunner : DefaultProgramRunner() {
+internal class NativeDebugRunner : ProgramRunner<RunnerSettings> {
   override fun getRunnerId(): String = "HighplantLLDB"
   override fun canRun(executorId: String, profile: RunProfile): Boolean =
     executorId == DefaultDebugExecutor.EXECUTOR_ID && profile is NativeConfiguration
+
+  override fun execute(environment: ExecutionEnvironment) {
+    val state = environment.state ?: return
+    ExecutionManager.getInstance(environment.project).startRunProfile(environment) {
+      FileDocumentManager.getInstance().saveAllDocuments()
+      val result = requireNotNull(state.execute(environment.executor, this))
+      resolvedPromise(RunContentBuilder(result, environment).showRunContent(environment.contentToReuse))
+    }
+  }
 }
 
 internal class NativeProject : ProjectActivity {

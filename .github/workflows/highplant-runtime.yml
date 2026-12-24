@@ -1,0 +1,37 @@
+name: highplant runtime source
+
+on:
+  push:
+    branches: [release/highplant-0.1]
+    paths: [.github/workflows/highplant-runtime.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  source:
+    if: github.repository == 'littepointR/highplant' && github.ref == 'refs/heads/release/highplant-0.1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_REPO: ${{ github.repository }}
+      TAG: v0.1.0
+      RUNTIME: 25.0.5.1b635.117
+      SHA256: 81a3cc960fa134f3abc488280a769473a2f49186bcafa597a9f5aaefd4e69a89
+    steps:
+      - name: Fetch and verify the sources for the bundled runtime
+        run: |
+          file="JetBrainsRuntime-$RUNTIME-sources.tar.gz"
+          curl --fail --location --retry 3 --output "$file" \
+            "https://github.com/JetBrains/JetBrainsRuntime/archive/refs/tags/jbr-release-$RUNTIME.tar.gz"
+          echo "$SHA256  $file" | sha256sum --check
+      - name: Attach the sources to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+          file="JetBrainsRuntime-$RUNTIME-sources.tar.gz"
+          if ! gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fxq "$file"; then
+            gh release upload "$TAG" "$file"
+          fi

@@ -173,7 +173,7 @@ internal abstract class ToolAction(private val task: Task) : DumbAwareAction() {
   override fun getActionUpdateThread() = ActionUpdateThread.BGT
 
   override fun update(e: AnActionEvent) {
-    val target = e.getData(SELECTED_TARGET)
+    val target = e.getData(TARGET_SELECTION)?.value
     val canExecute = task !in setOf(Task.RUN, Task.DEBUG) || target?.runnable != false
     e.presentation.isEnabled = e.project?.basePath != null && canExecute
   }
@@ -183,8 +183,9 @@ internal abstract class ToolAction(private val task: Task) : DumbAwareAction() {
     if (!TrustedProjects.isProjectTrusted(project)) return message(project, Text.msg("workspace.trust"))
     val root = project.basePath ?: return message(project, Text.msg("workspace.open"))
     val active = e.getData(CommonDataKeys.VIRTUAL_FILE)?.takeIf { it.isInLocalFileSystem }?.toNioPath()
+    val target = e.getData(TARGET_SELECTION)?.value
     FileDocumentManager.getInstance().saveAllDocuments()
-    val plan = BuildPlan(Path.of(root), active, Settings.load(project), task, e.getData(SELECTED_TARGET))
+    val plan = BuildPlan(Path.of(root), active, Settings.load(project), task, target)
     startTask(project, plan, e.presentation.text ?: Text.msg("workspace.tool"))
   }
 }

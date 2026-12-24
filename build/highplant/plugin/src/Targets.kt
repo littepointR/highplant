@@ -33,10 +33,12 @@ import javax.swing.JPanel
 import javax.swing.ListSelectionModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal val SELECTED_TARGET = DataKey.create<NativeTarget>("highplant.native.target")
+internal val TARGET_SELECTION = DataKey.create<StateFlow<NativeTarget?>>("highplant.native.targetSelection")
 
 internal class TargetWindow : ToolWindowFactory, DumbAware {
   override suspend fun isApplicableAsync(project: Project): Boolean {
@@ -57,6 +59,7 @@ internal class TargetWindow : ToolWindowFactory, DumbAware {
 private class TargetPanel(project: Project) : JPanel(BorderLayout()), UiDataProvider, Disposable {
   private val items = DefaultListModel<NativeTarget>()
   private val targets = JBList(items)
+  private val selection = MutableStateFlow<NativeTarget?>(null)
   private val updates: Job
 
   init {
@@ -68,6 +71,7 @@ private class TargetPanel(project: Project) : JPanel(BorderLayout()), UiDataProv
     bar.targetComponent = targets
     add(bar.component, BorderLayout.NORTH)
     targets.selectionMode = ListSelectionModel.SINGLE_SELECTION
+    targets.addListSelectionListener { selection.value = targets.selectedValue }
     targets.toolTipText = Text.msg("targets.info")
     targets.cellRenderer = object : ColoredListCellRenderer<NativeTarget>() {
       override fun customizeCellRenderer(list: JList<out NativeTarget>, value: NativeTarget, index: Int, selected: Boolean,
@@ -103,7 +107,7 @@ private class TargetPanel(project: Project) : JPanel(BorderLayout()), UiDataProv
   }
 
   override fun uiDataSnapshot(sink: DataSink) {
-    sink.set(SELECTED_TARGET, targets.selectedValue)
+    sink.set(TARGET_SELECTION, selection)
   }
 
   override fun dispose() {

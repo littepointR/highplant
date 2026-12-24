@@ -47,6 +47,7 @@ import javax.swing.JList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.eclipse.lsp4j.CompletionParams
@@ -112,7 +113,12 @@ class Probe : ProjectActivity {
           val action = requireNotNull(ActionManager.getInstance().getAction("Highplant.$id"))
           val context = if (selected != null) DataManager.getInstance().getDataContext(selected)
                         else SimpleDataContext.builder().add(CommonDataKeys.PROJECT, project).add(CommonDataKeys.VIRTUAL_FILE, file).build()
-          if (selected != null) check(DataKey.create<Any>("highplant.native.target").getData(context) != null)
+          if (selected != null) {
+            val selection = DataKey.create<StateFlow<*>>("highplant.native.targetSelection")
+            val target = requireNotNull(selection.getData(context)?.value)
+            check(target == (selected as JList<*>).selectedValue)
+            log("Target $target")
+          }
           action.actionPerformed(AnActionEvent.createEvent(action, context, null, "HighplantTest", ActionUiKind.NONE, null))
         }
         log("Invoked $id")
@@ -299,6 +305,7 @@ int main() { std::ofstream("selected.txt") << "second"; }
         Files.writeString(root.resolve("CMakeLists.txt"), "\nadd_executable(second second.cpp)\n", StandardOpenOption.APPEND)
       }
       invoke("Reload")
+      invoke("Build", selectTarget("hello", 2))
       invoke("Run", selectTarget("second", 2))
       check(Files.readString(root.resolve("selected.txt")) == "second")
       log("Ran the selected target in a project with two executables")

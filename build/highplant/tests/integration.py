@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the installed IDE on an isolated Linux display."""
+"""Exercise the installed IDE with an isolated project and settings."""
 
 import argparse
 import os
@@ -12,9 +12,7 @@ import time
 import zipfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from assemble import BASE, NATIVE, kotlin_compiler
-
+NATIVE = ("rust", "cpp")
 SAMPLES = {
   "java": ("com.intellij.java", "Example.java",
            "class Example { int value() { int answer = 42; return answer; } }\n"),
@@ -25,11 +23,35 @@ SAMPLES = {
 
 
 def compile_probe(cache, plugin, probe):
+  sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+  from assemble import BASE, kotlin_compiler
+
   args = kotlin_compiler(cache)
   if plugin:
     args[args.index("-classpath") + 1] += os.pathsep + str(plugin)
   source = "Probe.kt" if plugin else "LanguageProbe.kt"
   subprocess.run(args + [BASE / "tests" / source, "-d", probe], check=True)
+
+
+def check_editor(home, edition, work, tools):
+  native = edition in NATIVE
+  probe = tools / ("native.jar" if native else "language.jar")
+  compiler = tools / "kotlinc"
+  if edition == "kotlin":
+    shutil.copytree(home / "plugins/Kotlin/kotlinc", compiler)
+  if not probe.exists():
+    java = home / "jbr/bin" / ("java.exe" if os.name == "nt" else "java")
+    classes = sorted((home / "lib").glob("*.jar"))
+    if native:
+      classes.append(home / f"plugins/{home.name}/lib/{home.name}.jar")
+    classpath = os.pathsep.join(path.relative_to(home).as_posix() for path in classes)
+    source = Path(__file__).resolve().with_name("Probe.kt" if native else "LanguageProbe.kt")
+    subprocess.run([java, "-Xmx1900m", "--enable-native-access=ALL-UNNAMED", "--sun-misc-unsafe-memory-access=allow",
+                    f"-Dkotlin.home={compiler}", "-jar", compiler / "lib/kotlin-compiler.jar",
+                    "-jvm-target", "21", "-classpath", classpath, source, "-d", probe],
+                   check=True, cwd=home, timeout=200)
+  for language in (["cpp", "c"] if edition == "cpp" else [edition]):
+    run_probe(home, edition, language, probe, work / language)
 
 
 def extract_sample(home, name, language, root):
@@ -44,9 +66,28 @@ def extract_sample(home, name, language, root):
         dest.write_bytes(jar.read(entry))
 
 
+def split_sample(root, language):
+  if language == "rust":
+    source = root / "src/main.rs"
+    function, main = source.read_text().split("fn main()", 1)
+    (root / "src/arithmetic.rs").write_text("pub " + function)
+    source.write_text("mod arithmetic;\nuse arithmetic::add;\n\nfn main()" + main)
+  else:
+    source = root / ("main." + language)
+    include, function, main = source.read_text().split("\n\n", 2)
+    other = root / "calculator"
+    other.mkdir()
+    (other / "add.h").write_text("int add(int left, int right);\n")
+    (other / ("add." + language)).write_text('#include "add.h"\n' + function + "\n")
+    source.write_text(include + '\n#include "add.h"\n\n' + main)
+    with (root / "CMakeLists.txt").open("a") as build:
+      build.write(f"\ntarget_sources(hello PRIVATE calculator/add.{language})\n")
+      build.write("target_include_directories(hello PRIVATE calculator)\n")
+
+
 def run_probe(home, edition, language, probe, work):
   name = "highplant-" + edition
-  program = home / "bin" / name
+  program = home / "bin" / (name + ".exe" if os.name == "nt" else name)
   root = work / ("test project " + language)
   plugin = work / "plugins/probe/lib/probe.jar"
   plugin.parent.mkdir(parents=True)
@@ -54,6 +95,7 @@ def run_probe(home, edition, language, probe, work):
     dependency, activity = f"io.highplant.{edition}", "Probe"
     source = {"cpp": "main.cpp", "c": "main.c", "rust": "src/main.rs"}[language]
     extract_sample(home, name, language, root)
+    split_sample(root, language)
   else:
     dependency, source, content = SAMPLES[edition]
     activity = "LanguageProbe"
@@ -91,26 +133,30 @@ def run_probe(home, edition, language, probe, work):
   env = os.environ.copy()
   env.setdefault("RUSTUP_HOME", str(Path.home() / ".rustup"))
   env.setdefault("CARGO_HOME", str(Path.home() / ".cargo"))
+  if os.name == "nt" and edition == "cpp":
+    env["CC"] = shutil.which("gcc") or "clang"
+    env["CXX"] = shutil.which("g++") or "clang++"
   env["HOME"] = str(work)
   env[f"HIGHPLANT_{edition.upper()}_VM_OPTIONS"] = str(options)
   target = root / source if language in NATIVE else root
   startup = work / "startup.log"
   log = work / "log/idea.log"
   with startup.open("w") as stream:
-    process = subprocess.Popen([program, target], stdout=stream, stderr=subprocess.STDOUT, env=env, start_new_session=True)
+    process = subprocess.Popen([program, target], stdout=stream, stderr=subprocess.STDOUT, env=env,
+                               start_new_session=os.name != "nt")
     try:
       offset = 0
       deadline = time.monotonic() + 600
       while time.monotonic() < deadline and process.poll() is None:
         if result.exists():
-          text = result.read_text(errors="replace")
+          text = result.read_text(encoding="utf-8", errors="replace")
           if len(text) > offset:
             print(text[offset:], end="", flush=True)
             offset = len(text)
           if "FAILURE " in text:
             raise RuntimeError(f"The {language} integration test failed.")
           if text.endswith("SUCCESS\n"):
-            if " SEVERE " in log.read_text(errors="replace"):
+            if " SEVERE " in log.read_text(encoding="utf-8", errors="replace"):
               raise RuntimeError("The IDE logged a severe error.")
             return
         time.sleep(0.5)
@@ -118,12 +164,15 @@ def run_probe(home, edition, language, probe, work):
     except Exception:
       for file in (startup, log):
         if file.exists():
-          content = file.read_text(errors="replace")
+          content = file.read_text(encoding="utf-8", errors="replace")
           severe = content.find(" SEVERE ")
           print(content[severe:severe + 2500] if severe >= 0 else content[-2200:])
       raise
     finally:
-      if process.poll() is None:
+      if process.poll() is None and os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], timeout=30)
+        process.wait(timeout=15)
+      elif process.poll() is None:
         os.killpg(process.pid, signal.SIGTERM)
         try:
           process.wait(timeout=15)

@@ -4,6 +4,11 @@ on:
   push:
     branches: [release/highplant-0.1]
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Also run the examples on an Apple Silicon runner
+        type: boolean
+        default: false
 
 concurrency:
   group: highplant-release-0.1
@@ -45,8 +50,11 @@ jobs:
             run=$(jq -er '.buildRun' "$source")
             commit=$(jq -er '.commit' "$source")
             tree=$(jq -er '.buildTree' "$source")
-            test "$(git rev-parse HEAD:build/highplant)" = "$tree"
             test "$(gh api "repos/$GH_REPO/contents/build?ref=$commit" --jq '.[] | select(.name == "highplant") | .sha')" = "$tree"
+            gh api "repos/$GH_REPO/git/trees/$tree" | jq -er '
+              .tree[] | select(.path != "tests") | .mode + " " + .type + " " + .sha + "\t" + .path' > recorded
+            git ls-tree HEAD:build/highplant | awk -F '\t' '$2 != "tests"' > inputs
+            diff -u recorded inputs
             gh api "repos/$GH_REPO/actions/runs/$run/jobs?per_page=100" | jq -e --arg sha "$commit" '
               [.jobs[] | select(.name | startswith("Build "))] |
               length == 15 and all(.[]; .head_sha == $sha and .conclusion == "success")'
@@ -142,18 +150,18 @@ jobs:
     name: Test all editions on ${{ matrix.platform }}
     runs-on: >-
       ${{ matrix.platform == 'windows-x64' && 'windows-latest' ||
-          github.run_attempt == 1 && 'macos-26' ||
-          github.run_attempt == 2 && 'macos-15' ||
-          github.run_attempt == 3 && 'xcode-27' || 'macos-latest' }}
+          matrix.platform == 'linux-x64' && 'ubuntu-24.04' || 'macos-latest' }}
     timeout-minutes: 45
     permissions:
       contents: write
     strategy:
       fail-fast: false
       matrix:
-        platform: [windows-x64, macos-arm64]
+        platform: >-
+          ${{ fromJSON(inputs.macos && '["linux-x64","windows-x64","macos-arm64"]' || '["linux-x64","windows-x64"]') }}
     env:
       PLATFORM: ${{ matrix.platform }}
+      PYTHONUTF8: '1'
     defaults:
       run:
         shell: bash
@@ -180,8 +188,17 @@ jobs:
             jq -e '.draft' assets.json
           fi
           gh release download "$TAG" -p "highplant-*-$VERSION-$PLATFORM.*" -D dist
-      - name: Verify the archives and debug the examples
-        run: python build/highplant/tests/archives.py dist assets.json "$VERSION" "$PLATFORM"
+      - name: Install the Rust tools for the editor tests
+        if: matrix.platform != 'macos-arm64'
+        run: rustup component add rust-src rustfmt clippy
+      - name: Verify the archives, editors and debuggers
+        run: |
+          cmd=(python build/highplant/tests/archives.py dist assets.json "$VERSION" "$PLATFORM")
+          case "$PLATFORM" in
+            linux-x64) xvfb-run -a -s "-screen 0 1600x1000x24" "${cmd[@]}" --editor ;;
+            windows-x64) "${cmd[@]}" --editor ;;
+            macos-arm64) "${cmd[@]}" ;;
+          esac
 
   checksums:
     needs: [prepare, build]

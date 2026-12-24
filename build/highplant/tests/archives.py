@@ -11,6 +11,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+from integration import check_editor
 from smoke import debug_adapter, smoke
 
 
@@ -61,11 +62,18 @@ def main():
   cli.add_argument("metadata", type=Path)
   cli.add_argument("version")
   cli.add_argument("platform")
+  cli.add_argument("--editor", action="store_true", help="Run the editor tests on Windows or Linux.")
   args = cli.parse_args()
+  with tempfile.TemporaryDirectory() as temp:
+    verify_archives(args, Path(temp).resolve())
+
+
+def verify_archives(args, tools):
   entries = json.loads(args.metadata.read_text(encoding="utf-8"))["assets"]
   digests = {item["name"]: item["digest"] for item in entries}
   extension = ".zip" if args.platform == "windows-x64" else ".tar.gz"
-  for edition in ("rust", "cpp", "java", "kotlin", "python"):
+  # The Kotlin edition supplies the compiler for both editor tests.
+  for edition in ("kotlin", "rust", "cpp", "java", "python"):
     name = "highplant-" + edition
     archive = args.dist / f"{name}-{args.version}-{args.platform}{extension}"
     with archive.open("rb") as stream:
@@ -78,9 +86,11 @@ def main():
       else:
         shutil.unpack_archive(archive, root, filter="data")
       smoke(root, edition)
+      home = root / (name + ".app") / "Contents" if sys.platform == "darwin" else root / name
       if edition in ("rust", "cpp"):
-        home = root / (name + ".app") / "Contents" if sys.platform == "darwin" else root / name
         test_programs(home, edition, root)
+      if args.editor:
+        check_editor(home, edition, root / "editor", tools)
 
 
 if __name__ == "__main__":

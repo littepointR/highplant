@@ -184,8 +184,9 @@ class Probe : ProjectActivity {
           val document = client.getDocumentIdentifier(file)
           val pos = Position(line, sourceLines[line].indexOf("add") + 1)
           val definitions = client.sendRequest { it.textDocumentService.definition(DefinitionParams(document, pos)) }
-          if (definitions?.left?.isNotEmpty() == true || definitions?.right?.isNotEmpty() == true) {
-            log("Definition " + definitions.toString().take(320))
+          val files = definitions?.left.orEmpty().map { it.uri } + definitions?.right.orEmpty().map { it.targetUri }
+          if (files.any { if (rust) it.endsWith("/arithmetic.rs") else "/calculator/add." in it }) {
+            log("Definition " + files)
             val completion = client.sendRequest { it.textDocumentService.completion(CompletionParams(document, pos)) }
             val items = completion?.left ?: completion?.right?.items.orEmpty()
             log("Completion " + items.map { it.label }.take(15))
@@ -193,12 +194,16 @@ class Probe : ProjectActivity {
               val references = client.sendRequest {
                 it.textDocumentService.references(ReferenceParams(document, pos, ReferenceContext(true)))
               }
-              if (references.orEmpty().size >= 2) {
+              val referenceFiles = references.orEmpty().map { it.uri }.toSet()
+              if (referenceFiles.size > 1) {
                 val edits = client.sendRequest { it.textDocumentService.rename(RenameParams(document, pos, "sumValues")) }
-                val changes = edits?.changes.orEmpty().values.flatten() +
-                              edits?.documentChanges.orEmpty().flatMap { it.left?.edits.orEmpty() }.mapNotNull { it.left }
-                if (changes.count { it.newText == "sumValues" } >= 2) {
-                  log("References " + references?.size + ", rename edits " + changes.size)
+                val changes = edits?.changes.orEmpty() + edits?.documentChanges.orEmpty().mapNotNull { change ->
+                  change.left?.let { edit -> edit.textDocument.uri to edit.edits.mapNotNull { it.left } }
+                }
+                val renameFiles = changes.filterValues { fileEdits -> fileEdits.any { it.newText == "sumValues" } }.keys
+                if (renameFiles.size > 1) {
+                  log("Reference files " + referenceFiles)
+                  log("Rename files " + renameFiles)
                   break
                 }
               }

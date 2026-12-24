@@ -147,6 +147,8 @@ def layout(source, home, edition, target_os, arch):
   if windows:
     # The Windows shell bridge expects a registered application and a <script>64.exe launcher.
     args.append("-Dide.win.shell.integration.disabled=true")
+  if edition in NATIVE:
+    args.append("-Djdk.auto.setup=false")
   skip = {"Kotlin", "compose-ide-plugin", "android-gradle-declarative-lang-ide"} if edition not in ("kotlin", "python") else set()
   if edition in NATIVE:
     skip.update({"gradle-plugin", "gradle-java-plugin", "android-gradle-dsl", "maven-plugin", "Groovy",

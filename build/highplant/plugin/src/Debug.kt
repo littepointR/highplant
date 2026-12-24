@@ -33,6 +33,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import org.eclipse.lsp4j.debug.ConfigurationDoneArguments
 import org.eclipse.lsp4j.debug.ContinueArguments
 import org.eclipse.lsp4j.debug.DisconnectArguments
@@ -88,6 +89,7 @@ private class NativeDebug(
   private val handler = DebugHandler { stop() }
   private val closed = AtomicBoolean()
   private val ending = AtomicBoolean()
+  private val pause = AtomicReference<DebugPause?>()
   private val points = ConcurrentHashMap<LineBreakpoint, XSourcePosition>()
   @Volatile private var adapter: Process? = null
   @Volatile private var server: IDebugProtocolServer? = null
@@ -213,17 +215,21 @@ private class NativeDebug(
 
   override fun stopped(args: StoppedEventArguments) {
     val connection = server ?: return
+    if (ending.get() || closed.get()) return
+    val current = DebugPause(connection)
+    pause.getAndSet(current)?.invalidate()
     activeThread = args.threadId ?: activeThread
     temporary?.let {
       temporary = null
       sync(it.file)
     }
     val id = activeThread
-    connection.stackTrace(StackTraceArguments().apply { threadId = id }).thenAccept { response ->
-      val frames = response.stackFrames.map { NativeFrame(connection, it) }
+    val trace = current.send { it.stackTrace(StackTraceArguments().apply { threadId = id }) } ?: return
+    trace.thenAccept { response ->
+      val frames = response.stackFrames.map { NativeFrame(current, it) }
       val context = NativeContext(id, frames)
-      onUi { session.positionReached(context) }
-    }.whenComplete { _, problem -> if (problem != null) fail(problem) }
+      onUi { if (current.active) session.positionReached(context) }
+    }.whenComplete { _, problem -> if (problem != null && current.active) fail(problem) }
   }
 
   override fun output(args: OutputEventArguments) {
@@ -238,6 +244,7 @@ private class NativeDebug(
 
   private fun request(op: (IDebugProtocolServer) -> CompletableFuture<*>) {
     val connection = server ?: return
+    pause.getAndSet(null)?.invalidate()
     op(connection).whenComplete { _, error -> if (error != null) fail(error) }
   }
 
@@ -261,6 +268,7 @@ private class NativeDebug(
 
   override fun stop() {
     if (!ending.compareAndSet(false, true)) return
+    pause.getAndSet(null)?.invalidate()
     val connection = server
     if (connection == null) finish(exitCode)
     else {
@@ -271,6 +279,7 @@ private class NativeDebug(
 
   private fun finish(status: Int) {
     if (!closed.compareAndSet(false, true)) return
+    pause.getAndSet(null)?.invalidate()
     adapter?.let { process -> if (process.isAlive) process.destroy() }
     handler.finish(if (exitCode != 0) exitCode else status)
     pool.shutdown()

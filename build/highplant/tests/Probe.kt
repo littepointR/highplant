@@ -30,7 +30,9 @@ import com.intellij.platform.lsp.api.LspServerState
 import com.intellij.xdebugger.XDebuggerManager
 import com.intellij.xdebugger.XDebuggerUtil
 import com.intellij.xdebugger.evaluation.XDebuggerEvaluator
+import com.intellij.xdebugger.frame.XCompositeNode
 import com.intellij.xdebugger.frame.XValue
+import com.intellij.xdebugger.frame.XValueChildrenList
 import com.intellij.xdebugger.frame.XValueNode
 import com.intellij.xdebugger.frame.XValuePlace
 import io.highplant.NativeBreakpoint
@@ -219,8 +221,25 @@ class Probe : ProjectActivity {
     val pos = requireNotNull(session.currentPosition)
     log("Stopped " + pos.file.name + ":" + (pos.line + 1))
     check(pos.file == file && pos.line == sourceLines.indexOfFirst { it.contains("Hello from") })
+    val frame = requireNotNull(session.currentStackFrame)
+    val locals = CompletableDeferred<List<String>>()
+    val tree = Proxy.newProxyInstance(XCompositeNode::class.java.classLoader, arrayOf(XCompositeNode::class.java)) { _, method, args ->
+      when (method.name) {
+        "addChildren" -> {
+          val children = args!![0] as XValueChildrenList
+          locals.complete((0 until children.size()).map { children.getName(it) })
+        }
+        "setErrorMessage" -> locals.completeExceptionally(IllegalStateException(args!![0].toString()))
+      }
+      if (method.name == "isObsolete") false else null
+    } as XCompositeNode
+    frame.computeChildren(tree)
+    val names = withTimeout(10_000) { locals.await() }
+    log("Frame variables " + names)
+    check("answer" in names)
     val evaluated = CompletableDeferred<String>()
-    session.currentStackFrame!!.evaluator!!.evaluate("answer", object : XDebuggerEvaluator.XEvaluationCallback {
+    val evaluator = requireNotNull(frame.evaluator)
+    evaluator.evaluate("answer", object : XDebuggerEvaluator.XEvaluationCallback {
       override fun errorOccurred(errorMessage: String) {
         evaluated.completeExceptionally(IllegalStateException(errorMessage))
       }
@@ -250,10 +269,22 @@ class Probe : ProjectActivity {
       if (current.line != pos.line) break
     }
     check(session.currentPosition?.line != pos.line)
+    val obsolete = CompletableDeferred<Boolean>()
+    evaluator.evaluate("answer", object : XDebuggerEvaluator.XEvaluationCallback {
+      override fun errorOccurred(errorMessage: String) {
+        obsolete.complete(true)
+      }
+      override fun evaluated(result: XValue) {
+        obsolete.complete(false)
+      }
+    }, pos)
+    check(obsolete.isCompleted && obsolete.await()) { "The old frame still accepts requests after a step." }
+    log("Rejected a request for the old frame")
     withContext(Dispatchers.EDT) { session.resume() }
     withTimeout(10_000) { while (!session.isStopped) delay(100) }
     log("Debug output " + debugText.toString().trim())
     check(debugText.contains("Hello from highplant! 42"))
+    check(!debugText.contains("Internal debugger error"))
     invoke("Format")
     if (source.fileName.toString() != "main.c") {
       if (rust) {

@@ -16,6 +16,7 @@ import com.intellij.xdebugger.frame.XValue
 import com.intellij.xdebugger.frame.XValueChildrenList
 import com.intellij.xdebugger.frame.XValueNode
 import com.intellij.xdebugger.frame.XValuePlace
+import java.util.concurrent.CompletableFuture
 import org.eclipse.lsp4j.debug.EvaluateArguments
 import org.eclipse.lsp4j.debug.ScopesArguments
 import org.eclipse.lsp4j.debug.StackFrame
@@ -33,7 +34,22 @@ internal class NativeContext(id: Int, frames: List<NativeFrame>) : XSuspendConte
   override fun getActiveExecutionStack(): XExecutionStack = stack
 }
 
-internal class NativeFrame(private val server: IDebugProtocolServer, private val frame: StackFrame) : XStackFrame() {
+/** LLDB can reuse the same frame and variable IDs after a step. */
+internal class DebugPause(private val server: IDebugProtocolServer) {
+  @Volatile var active = true
+    private set
+
+  @Synchronized
+  fun invalidate() {
+    active = false
+  }
+
+  @Synchronized
+  fun <T> send(request: (IDebugProtocolServer) -> CompletableFuture<T>): CompletableFuture<T>? =
+    if (active) request(server) else null
+}
+
+internal class NativeFrame(private val pause: DebugPause, private val frame: StackFrame) : XStackFrame() {
   private val position: XSourcePosition? = frame.source?.path?.let { path ->
     LocalFileSystem.getInstance().findFileByPath(FileUtil.toSystemIndependentName(path))?.let {
       XDebuggerUtil.getInstance().createPosition(it, (frame.line - 1).coerceAtLeast(0))
@@ -48,8 +64,10 @@ internal class NativeFrame(private val server: IDebugProtocolServer, private val
   }
 
   override fun computeChildren(node: XCompositeNode) {
-    server.scopes(ScopesArguments().apply { frameId = frame.id }).whenComplete { data, error ->
-      if (node.isObsolete) return@whenComplete
+    if (node.isObsolete) return
+    val request = pause.send { it.scopes(ScopesArguments().apply { frameId = frame.id }) } ?: return
+    request.whenComplete { data, error ->
+      if (!pause.active || node.isObsolete) return@whenComplete
       if (error != null) {
         node.setErrorMessage(error.message ?: Text.msg("debug.not.available"))
         return@whenComplete
@@ -57,10 +75,10 @@ internal class NativeFrame(private val server: IDebugProtocolServer, private val
       val scopes = data.scopes
       val rows = XValueChildrenList()
       for (scope in scopes.drop(1)) {
-        rows.add(scope.name, NativeValue(server, "", null, scope.variablesReference))
+        rows.add(scope.name, NativeValue(pause, "", null, scope.variablesReference))
       }
       if (scopes.isEmpty()) node.addChildren(rows, true)
-      else variables(server, node, scopes.first().variablesReference, rows)
+      else variables(pause, node, scopes.first().variablesReference, rows)
     }
   }
 
@@ -71,16 +89,18 @@ internal class NativeFrame(private val server: IDebugProtocolServer, private val
         frameId = frame.id
         context = "watch"
       }
-      server.evaluate(args).whenComplete { result, error ->
-        if (error != null) callback.errorOccurred(error.message ?: Text.msg("debug.not.available"))
-        else callback.evaluated(NativeValue(server, result.result, result.type, result.variablesReference))
+      val request = pause.send { it.evaluate(args) } ?: return callback.errorOccurred(Text.msg("debug.resumed"))
+      request.whenComplete { result, error ->
+        if (!pause.active) callback.errorOccurred(Text.msg("debug.resumed"))
+        else if (error != null) callback.errorOccurred(error.message ?: Text.msg("debug.not.available"))
+        else callback.evaluated(NativeValue(pause, result.result, result.type, result.variablesReference))
       }
     }
   }
 }
 
 private class NativeValue(
-  private val server: IDebugProtocolServer,
+  private val pause: DebugPause,
   private val value: String,
   private val type: String?,
   private val ref: Int,
@@ -89,16 +109,18 @@ private class NativeValue(
     node.setPresentation(null, type, value, ref != 0)
   }
 
-  override fun computeChildren(node: XCompositeNode) = variables(server, node, ref, XValueChildrenList())
+  override fun computeChildren(node: XCompositeNode) = variables(pause, node, ref, XValueChildrenList())
 }
 
-private fun variables(server: IDebugProtocolServer, node: XCompositeNode, ref: Int, rows: XValueChildrenList) {
-  server.variables(VariablesArguments().apply { variablesReference = ref }).whenComplete { reply, error ->
-    if (node.isObsolete) return@whenComplete
+private fun variables(pause: DebugPause, node: XCompositeNode, ref: Int, rows: XValueChildrenList) {
+  if (node.isObsolete) return
+  val request = pause.send { it.variables(VariablesArguments().apply { variablesReference = ref }) } ?: return
+  request.whenComplete { reply, error ->
+    if (!pause.active || node.isObsolete) return@whenComplete
     if (error != null) node.setErrorMessage(error.message ?: Text.msg("debug.not.available"))
     else {
       for (v in reply.variables) {
-        rows.add(v.name, NativeValue(server, v.value, v.type, v.variablesReference))
+        rows.add(v.name, NativeValue(pause, v.value, v.type, v.variablesReference))
       }
       node.addChildren(rows, true)
     }

@@ -142,8 +142,9 @@ jobs:
     name: Test all editions on ${{ matrix.platform }}
     runs-on: >-
       ${{ matrix.platform == 'windows-x64' && 'windows-latest' ||
-          github.run_attempt == 1 && 'macos-15' ||
-          github.run_attempt == 2 && 'xcode-27' || 'macos-latest' }}
+          github.run_attempt == 1 && 'macos-26' ||
+          github.run_attempt == 2 && 'macos-15' ||
+          github.run_attempt == 3 && 'xcode-27' || 'macos-latest' }}
     timeout-minutes: 45
     permissions:
       contents: write
@@ -160,28 +161,42 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          sparse-checkout: build/highplant/tests
+          sparse-checkout: |
+            build/highplant/tests
+            releases/v0.1.0
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - name: Download the packages from the draft
+      - name: Download the packages for this build
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+          gh api "repos/$GH_REPO/releases" | jq -e --arg tag "$TAG" '.[] | select(.tag_name == $tag)' > assets.json
+          if [[ -f "releases/$TAG/SHA256SUMS" ]]; then
+            jq -r '.assets[] | select(.name != "SHA256SUMS") |
+              (.digest | ltrimstr("sha256:")) + "  " + .name' assets.json | tr -d '\r' | LC_ALL=C sort -k2 > current
+            diff -u "releases/$TAG/SHA256SUMS" current
+          else
+            jq -e '.draft' assets.json
+          fi
           gh release download "$TAG" -p "highplant-*-$VERSION-$PLATFORM.*" -D dist
-          gh api "repos/$GH_REPO/releases" | jq --arg tag "$TAG" '.[] | select(.tag_name == $tag and .draft)' > assets.json
       - name: Verify the archives and debug the examples
         run: python build/highplant/tests/archives.py dist assets.json "$VERSION" "$PLATFORM"
 
   checksums:
-    needs: [prepare, verify]
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.verify.result == 'success' }}
+    needs: [prepare, build]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      (needs.build.result == 'success' || (needs.build.result == 'skipped' && needs.prepare.outputs.manifest != ''))
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: releases
       - name: Verify all file names and record the release digests
         env:
           GH_TOKEN: ${{ github.token }}
@@ -210,4 +225,15 @@ jobs:
           if [[ -n "$RECORDED_SHA" ]]; then
             echo "$RECORDED_SHA  SHA256SUMS" | sha256sum --check
           fi
+          gh release download "$TAG" -p "highplant-*-$VERSION-macos-arm64.tar.gz" -D dist
+      - name: Check the architecture and minimum OS of each Mac application
+        run: python3 releases/verify_macos.py dist SHA256SUMS "$VERSION"
+      - name: Attach the verified checksums to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
           gh release upload "$TAG" SHA256SUMS --clobber
+          digest=$(gh api "repos/$GH_REPO/releases" | jq -r --arg tag "$TAG" '
+            .[] | select(.draft and .tag_name == $tag) | .assets[] | select(.name == "SHA256SUMS") | .digest')
+          test "$digest" = "sha256:$(sha256sum SHA256SUMS | cut -d ' ' -f 1)"

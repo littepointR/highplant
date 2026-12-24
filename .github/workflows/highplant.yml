@@ -54,7 +54,7 @@ jobs:
           go-version: '1.27.5'
           cache: false
       - uses: actions/setup-java@v5
-        if: matrix.edition == 'cpp' || matrix.edition == 'rust'
+        if: matrix.platform == 'linux-x64' || matrix.edition == 'cpp' || matrix.edition == 'rust'
         with:
           distribution: temurin
           java-version: '25'
@@ -75,8 +75,8 @@ jobs:
         run: |
           tar -xzf dist/*.tar.gz
           python build/highplant/tests/smoke.py . "$EDITION"
-      - name: Test native projects in the IDE
-        if: matrix.platform == 'linux-x64' && (matrix.edition == 'cpp' || matrix.edition == 'rust')
+      - name: Test a project in the installed IDE
+        if: matrix.platform == 'linux-x64'
         run: |
           if [[ "$EDITION" == rust ]]; then
             rustup component add rust-src rustfmt clippy
@@ -98,18 +98,16 @@ jobs:
 
   verify:
     needs: build
-    name: Start ${{ matrix.edition }} on ${{ matrix.platform }}
-    runs-on: ${{ matrix.platform == 'windows-x64' && 'windows-latest' || 'macos-latest' }}
-    timeout-minutes: 25
+    name: Test all editions on ${{ matrix.platform }}
+    runs-on: ${{ matrix.platform == 'windows-x64' && 'windows-latest' || 'macos-15' }}
+    timeout-minutes: 45
     permissions:
       contents: write
     strategy:
       fail-fast: false
       matrix:
-        edition: [rust, cpp, java, kotlin, python]
         platform: [windows-x64, macos-arm64]
     env:
-      EDITION: ${{ matrix.edition }}
       PLATFORM: ${{ matrix.platform }}
     defaults:
       run:
@@ -122,16 +120,15 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - name: Download the package from the draft
+      - name: Download the packages from the draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
-          gh release download "$TAG" -p "highplant-$EDITION-$VERSION-$PLATFORM.*" -D dist
-      - name: Unpack and start the IDE
-        run: |
-          python -c "import pathlib, shutil; file, = pathlib.Path('dist').iterdir(); shutil.unpack_archive(file, 'test install')"
-          python build/highplant/tests/smoke.py "test install" "$EDITION"
+          gh release download "$TAG" -p "highplant-*-$VERSION-$PLATFORM.*" -D dist
+          gh api "repos/$GH_REPO/releases" | jq --arg tag "$TAG" '.[] | select(.tag_name == $tag and .draft)' > assets.json
+      - name: Verify the archives and run the examples
+        run: python build/highplant/tests/archives.py dist assets.json "$VERSION" "$PLATFORM"
 
   checksums:
     needs: verify

@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Verify the actual archive bytes and run examples on the target OS."""
+
+import argparse
+import hashlib
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+from smoke import smoke
+
+
+def test_programs(home, edition, directory):
+  windows = sys.platform == "win32"
+  suffix = ".exe" if windows else ""
+  name = "highplant-" + edition
+  with zipfile.ZipFile(home / f"plugins/{name}/lib/{name}.jar") as plugin:
+    for language in (["rust"] if edition == "rust" else ["cpp", "c"]):
+      source = directory / "sample projects" / language
+      source.mkdir(parents=True)
+      files = {"rust": ["Cargo.toml", "src/main.rs"], "cpp": ["CMakeLists.txt", "main.cpp"],
+               "c": ["CMakeLists.txt", "main.c"]}[language]
+      for file in files:
+        path = source / file
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(plugin.read(f"examples/{language}/{file}"))
+      if language == "rust":
+        subprocess.run(["cargo", "test", "--offline"], check=True, cwd=source, timeout=180)
+        cmd = ["cargo", "run", "--offline"]
+      else:
+        tools = home / "highplant/build/bin"
+        build = source / "build"
+        cmake = tools / ("cmake" + suffix)
+        configure = [cmake, "-S", source, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Debug",
+                     "-DCMAKE_MAKE_PROGRAM=" + (tools / ("ninja" + suffix)).as_posix()]
+        if windows:
+          kind = "C" if language == "c" else "CXX"
+          names = ["gcc", "clang"] if language == "c" else ["g++", "clang++"]
+          compiler = next(path for tool in names if (path := shutil.which(tool)))
+          configure.append(f"-DCMAKE_{kind}_COMPILER={Path(compiler).as_posix()}")
+        subprocess.run(configure, check=True, timeout=120)
+        subprocess.run([cmake, "--build", build], check=True, timeout=120)
+        subprocess.run([tools / ("ctest" + suffix), "--test-dir", build, "--no-tests=error", "--output-on-failure"],
+                       check=True, timeout=120)
+        cmd = [build / ("hello" + suffix)]
+      output = subprocess.check_output(cmd, cwd=source, text=True, timeout=120)
+      print(language, output, flush=True)
+      assert "Hello from highplant! 42" in output
+
+
+def main():
+  cli = argparse.ArgumentParser(description=__doc__)
+  cli.add_argument("dist", type=Path)
+  cli.add_argument("metadata", type=Path)
+  cli.add_argument("version")
+  cli.add_argument("platform")
+  args = cli.parse_args()
+  entries = json.loads(args.metadata.read_text(encoding="utf-8"))["assets"]
+  digests = {item["name"]: item["digest"] for item in entries}
+  extension = ".zip" if args.platform == "windows-x64" else ".tar.gz"
+  for edition in ("rust", "cpp", "java", "kotlin", "python"):
+    name = "highplant-" + edition
+    archive = args.dist / f"{name}-{args.version}-{args.platform}{extension}"
+    with archive.open("rb") as stream:
+      assert "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest() == digests[archive.name]
+    print("Verified", archive.name, flush=True)
+    with tempfile.TemporaryDirectory(prefix="test install ", dir=Path.cwd()) as temp:
+      root = Path(temp).resolve()
+      if extension == ".zip":
+        shutil.unpack_archive(archive, root)
+      else:
+        shutil.unpack_archive(archive, root, filter="data")
+      smoke(root, edition)
+      if edition in ("rust", "cpp"):
+        home = root / (name + ".app") / "Contents" if sys.platform == "darwin" else root / name
+        test_programs(home, edition, root)
+
+
+if __name__ == "__main__":
+  main()

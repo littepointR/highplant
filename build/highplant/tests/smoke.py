@@ -10,7 +10,9 @@ import subprocess
 import sys
 import tempfile
 import threading
+import zipfile
 from pathlib import Path
+from xml.etree import ElementTree as XML
 
 
 def run(program, expected, *args, env=None):
@@ -73,6 +75,8 @@ def smoke(root, edition):
     assert (home / f"bin/{name}.png").is_file()
   launch, = metadata["launch"]
   assert launch["os"] == ("Windows" if windows else "macOS" if mac else "Linux")
+  if launch["os"] == "Linux":
+    assert launch["startupWmClass"] == "jetbrains-" + name
   for field in ("launcherPath", "javaExecutablePath", "vmOptionsFilePath"):
     assert (resources / launch[field]).is_file(), field
   for jar in launch["bootClassPathJarNames"]:
@@ -82,6 +86,18 @@ def smoke(root, edition):
   assert ("PythonCore" in bundled) == (edition == "python")
   assert ("io.highplant." + edition in bundled) == (edition in ("rust", "cpp"))
   assert not (home / "plugins/probe").exists()
+  customization = "intellij.pycharm.community.jar" if edition == "python" else "intellij.idea.community.customization.jar"
+  with zipfile.ZipFile(home / "lib" / customization) as jar:
+    info = XML.fromstring(jar.read(next(path for path in jar.namelist() if path.endswith("ApplicationInfo.xml"))))
+    assert info.find("{*}names").get("fullname") == name
+    assert info.find("{*}company").get("name") == "highplant"
+    assert jar.read(info.find("{*}logo").get("url").lstrip("/")).startswith(b"\x89PNG")
+  if edition in ("rust", "cpp"):
+    with zipfile.ZipFile(home / f"plugins/{name}/lib/{name}.jar") as jar:
+      descriptor = XML.fromstring(jar.read("META-INF/plugin.xml"))
+      assert descriptor.findtext("id") == "io.highplant." + edition
+      assert descriptor.find("extensions/toolWindow").get("id") == ("Cargo" if edition == "rust" else "CMake")
+      assert not any("/tests/" in path for path in jar.namelist())
   with tempfile.TemporaryDirectory() as tmp:
     options = Path(tmp) / "test.vmoptions"
     options.write_text(f"-Duser.home={tmp}\n-Didea.config.path={tmp}/config\n-Didea.system.path={tmp}/system\n",

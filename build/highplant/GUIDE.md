@@ -1,4 +1,4 @@
-# highplant 0.1.0
+# highplant 0.1.1
 
 Keep all the files in the extracted directory together. Use the executable in `bin` on Linux or Windows.
 Open the application bundle on macOS. Each edition has its own settings. The IDE includes its Java runtime.
@@ -17,10 +17,28 @@ On Apple Silicon, use macOS 15 or later for Rust. The other editions require mac
 ## Rust
 
 Install a Rust toolchain with Cargo. Add the `rust-src`, `rustfmt` and `clippy` components with rustup.
-Open the directory that contains `Cargo.toml`. The **Cargo** menu has commands to build, run, debug, test and clean the project.
+Open the directory that contains `Cargo.toml`. The first import opens **Cargo** on the right.
+The window lists the targets in your workspace. You can close it. The IDE continues to refresh the targets when you save a manifest.
+Click the hammer next to the run configuration to build the project. You can also select **Build → Build**.
+The **Cargo** menu has commands to build, run, debug, test and clean the project.
 **Check Code** runs Clippy. **Format Code** runs `cargo fmt --all`.
 For a project with several binaries, enter the binary name in **Toolchain and Run Settings**.
 For one standalone source file, open its directory and select the file before you build it.
+
+### Rust tools and inlay hints
+
+Select **Cargo → Toolchain and Run Settings** or **Settings → Languages & Frameworks → Rust**.
+Automatic selection uses the project toolchain if rustup specifies one. Otherwise, it uses the default toolchain.
+Select an installed toolchain or select **Custom directory**. Choose the toolchain directory or its `bin` directory.
+Click **Refresh** to check the tools. Click **Apply** to save the selection for this project.
+The IDE uses the same selection for Cargo, the debugger build and rust-analyzer.
+The Java runtime in the distribution runs the IDE. You can use a Rust SDK without a Java SDK in your project.
+
+The Rust settings have separate controls for types, parameter names, method chains and implicit borrows.
+An inline `&mut` shows a borrow that the compiler adds. The hint does not change the source.
+If all hints are missing, check **Settings → Editor → Inlay Hints**. Wait for rust-analyzer to finish loading the workspace.
+Select **Settings → Editor → Color Scheme → Rust** to change the colors and effects for Rust symbols.
+Use **View → Tool Windows → Structure** to see declarations. At a struct initializer, press **Alt+Enter** to expand or shorten a field.
 
 ## C and C++
 
@@ -42,7 +60,7 @@ You can also use **Find Action** to locate these commands.
 Choose a new or empty directory. The IDE opens the source file. Each example includes a test.
 Only trust a project if you trust its build scripts. The IDE can run project code during code analysis.
 The language server starts when you open a matching source file in a trusted local project.
-Use **Restart Language Server** after a toolchain change.
+The IDE restarts rust-analyzer after a toolchain change. Use **Restart Language Server** to restart it manually.
 
 ### Work with multiple targets
 
@@ -51,7 +69,7 @@ The Cargo command reads the local workspace metadata. The CMake command configur
 The **Targets** view lists the results. Double-click a target to open its source file.
 Select a row and use the buttons above the list to build, run or debug that target.
 Libraries support the build command. Cargo can run tests for an individual target.
-Use **Reload** after adding or removing targets.
+Use **Reload** if a target is missing.
 
 Select **Toolchain and Run Settings** to set a tool directory, select a target or pass program arguments.
 Use the toolbar to run or debug the first configuration. Add other configurations under **Run → Edit Configurations**.

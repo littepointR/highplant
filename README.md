@@ -2,11 +2,11 @@
 
 Five desktop IDEs share an open-source platform. Each edition has its own launcher, icon and settings directory.
 
-[Release 0.1.0](https://github.com/littepointR/highplant/releases/tag/v0.1.0) · [SHA-256 checksums](https://github.com/littepointR/highplant/releases/download/v0.1.0/SHA256SUMS) · [User guide](build/highplant/GUIDE.md)
+[Rust 0.1.1](https://github.com/littepointR/highplant/releases/tag/v0.1.1) · [Rust checksums](https://github.com/littepointR/highplant/releases/download/v0.1.1/SHA256SUMS) · [All 0.1.0 editions](https://github.com/littepointR/highplant/releases/tag/v0.1.0) · [0.1.0 checksums](https://github.com/littepointR/highplant/releases/download/v0.1.0/SHA256SUMS) · [User guide](build/highplant/GUIDE.md)
 
 | Edition | Language | Linux x64 | Windows x64 | macOS Apple Silicon |
 | --- | --- | --- | --- | --- |
-| `highplant-rust` | Rust | [tar.gz](https://github.com/littepointR/highplant/releases/download/v0.1.0/highplant-rust-0.1.0-linux-x64.tar.gz) | [zip](https://github.com/littepointR/highplant/releases/download/v0.1.0/highplant-rust-0.1.0-windows-x64.zip) | [tar.gz](https://github.com/littepointR/highplant/releases/download/v0.1.0/highplant-rust-0.1.0-macos-arm64.tar.gz) |
+| `highplant-rust` | Rust | [0.1.1 tar.gz](https://github.com/littepointR/highplant/releases/download/v0.1.1/highplant-rust-0.1.1-linux-x64.tar.gz) | [0.1.1 zip](https://github.com/littepointR/highplant/releases/download/v0.1.1/highplant-rust-0.1.1-windows-x64.zip) | [0.1.0 tar.gz](https://github.com/littepointR/highplant/releases/download/v0.1.0/highplant-rust-0.1.0-macos-arm64.tar.gz) |
 | `highplant-cpp` | C and C++ | [tar.gz](https://github.com/littepointR/highplant/releases/download/v0.1.0/highplant-cpp-0.1.0-linux-x64.tar.gz) | [zip](https://github.com/littepointR/highplant/releases/download/v0.1.0/highplant-cpp-0.1.0-windows-x64.zip) | [tar.gz](https://github.com/littepointR/highplant/releases/download/v0.1.0/highplant-cpp-0.1.0-macos-arm64.tar.gz) |
 | `highplant-java` | Java | [tar.gz](https://github.com/littepointR/highplant/releases/download/v0.1.0/highplant-java-0.1.0-linux-x64.tar.gz) | [zip](https://github.com/littepointR/highplant/releases/download/v0.1.0/highplant-java-0.1.0-windows-x64.zip) | [tar.gz](https://github.com/littepointR/highplant/releases/download/v0.1.0/highplant-java-0.1.0-macos-arm64.tar.gz) |
 | `highplant-kotlin` | Kotlin | [tar.gz](https://github.com/littepointR/highplant/releases/download/v0.1.0/highplant-kotlin-0.1.0-linux-x64.tar.gz) | [zip](https://github.com/littepointR/highplant/releases/download/v0.1.0/highplant-kotlin-0.1.0-windows-x64.zip) | [tar.gz](https://github.com/littepointR/highplant/releases/download/v0.1.0/highplant-kotlin-0.1.0-macos-arm64.tar.gz) |
@@ -26,7 +26,10 @@ Use macOS 15 or later for Rust. The other editions require macOS 13 or later.
 
 Install Rust and Cargo. Run `rustup component add rust-src rustfmt clippy` if you use rustup.
 Open the folder with `Cargo.toml`. For a new project, use **Find Action** and select **New Cargo Project**.
-The editor connects to rust-analyzer. The **Cargo** menu builds, runs, tests, formats and checks the project.
+Rust 0.1.1 imports Cargo targets on project open. Click the hammer beside the run configuration to build.
+Select **Settings → Languages & Frameworks → Rust** to change the toolchain or inlay hints.
+Use **Settings → Editor → Color Scheme → Rust** for colors and effects.
+The native parser supplies the file structure and local edits. Rust-analyzer supplies types, diagnostics, navigation and cross-file refactoring.
 
 ### C and C++
 
@@ -36,7 +39,7 @@ The **CMake** menu configures the build, runs targets and starts CTest.
 The package includes clangd, clang-format, CMake, CTest and Ninja.
 
 For both editions, use the toolbar to run or debug a target.
-Use **Reload Cargo Project** or **Reload CMake Project** to list the targets. Double-click a target to open its source.
+Use **Reload Cargo Project** or **Reload CMake Project** to refresh the targets. Double-click a target to open its source.
 Click the gutter to set a breakpoint. Use the Debug window to inspect variables, evaluate expressions and step through the program.
 Only trust projects that can safely run code on your computer.
 
@@ -47,7 +50,8 @@ The Kotlin edition includes the Kotlin plugin and Java support.
 
 ## Build from this repository
 
-Use the [release tag](https://github.com/littepointR/highplant/tree/v0.1.0) for the matching build files.
+Use the [Rust release tag](https://github.com/littepointR/highplant/tree/v0.1.1) for Rust 0.1.1.
+Use the [original tag](https://github.com/littepointR/highplant/tree/v0.1.0) for 0.1.0.
 The default Docker target packages `highplant-rust` for Linux x64.
 Use Docker with BuildKit. Mount an output directory and reuse the download cache.
 
@@ -66,8 +70,8 @@ For a proxy with a private certificate authority, pass the host's public CA bund
 For example, add `--secret id=ca_bundle,src=/etc/ssl/certs/ca-certificates.crt` to the build command on Debian.
 Mount the same file read-only at `/etc/ssl/certs/ca-certificates.crt` in the container if it must download dependencies.
 
-For a local build on Linux, install Python 3.12, Cairo, DejaVu fonts, curl, Go 1.27.5 and a JDK.
-The release workflow uses JDK 25. For Windows packages, install `github.com/akavel/rsrc@v0.10.2` with Go and put it on PATH.
+For a local build on Linux, install Python 3.12, Cairo, DejaVu fonts, curl, Go 1.27.5 and JDK 25.
+For Windows packages, install `github.com/akavel/rsrc@v0.10.2` with Go and put it on PATH.
 
 ```sh
 python3 -m venv out/highplant-venv
@@ -81,9 +85,9 @@ xvfb-run -a python build/highplant/tests/integration.py \
 ```
 
 Omit `--unpacked` to create an archive.
-The [release workflow](.github/workflows/highplant.yml) downloads the archives and checks their SHA-256 digests.
-On Windows and Linux, it opens projects in all five editors. It builds, tests and debugs Rust, C and C++ examples.
-For macOS, it checks the application metadata, the ARM64 binaries and the minimum OS versions on Linux.
+The [Rust workflow](.github/workflows/highplant-rust.yml) verifies the archive digests and opens a test project on Linux and Windows.
+It checks the editor, Cargo, the Rust SDK and LLDB before it records the checksums.
+The [0.1.0 workflow](.github/workflows/highplant.yml) covers all five editions.
 
 ## Source and licenses
 
@@ -93,7 +97,9 @@ It compiles the highplant launcher and native plugin from this repository.
 The platform binaries come from those versioned builds. The upstream source tree has its own development version.
 The native editions retain required Java modules and use open-source language servers and CodeLLDB.
 They do not contain the proprietary CLion or RustRover engines.
+The Rust parser adapts the grammar and parser utilities from [IntelliJ Rust](https://github.com/intellij-rust/intellij-rust/tree/c6657c02bb62075bf7b7ceb84d000f93dda34dc1).
+See the [MIT license](build/highplant/licenses/IntelliJ-Rust.txt). The build uses JFlex and Grammar-Kit to generate the parser.
 
 See [the license](LICENSE.txt), [upstream notices](NOTICE.txt) and the license files in each archive.
-The release also provides the [runtime sources](https://github.com/littepointR/highplant/releases/download/v0.1.0/JetBrainsRuntime-25.0.5.1b635.117-sources.tar.gz).
+The release also provides the [runtime sources](https://github.com/littepointR/highplant/releases/download/v0.1.1/JetBrainsRuntime-25.0.5.1b635.117-sources.tar.gz).
 See [the upstream guide](UPSTREAM.md) for the original platform build targets.

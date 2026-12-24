@@ -1,0 +1,6 @@
+**
+!build/
+!build/highplant/
+!build/highplant/**
+**/__pycache__
+**/*.pyc

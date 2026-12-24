@@ -213,8 +213,7 @@ def compile_launcher(home, path, goos, goarch):
     env = {**os.environ, "GOOS": goos, "GOARCH": goarch, "CGO_ENABLED": "0"}
     subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-ldflags", flags, "-o", path, "."],
                    env=env, cwd=src, check=True)
-  goroot = subprocess.check_output(["go", "env", "GOROOT"], text=True).strip()
-  shutil.copy2(Path(goroot) / "LICENSE", home / "license" / "Go.txt")
+  shutil.copy2(BASE / "licenses/Go.txt", home / "license")
   path.chmod(0o755)
 
 

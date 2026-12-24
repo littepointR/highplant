@@ -48,3 +48,24 @@ ENTRYPOINT ["/bin/sh", "./installers.cmd"]
 FROM build_env AS pycharm
 LABEL Description="PyCharm Build Environment"
 ENTRYPOINT ["/bin/sh", "./python/installers.cmd"]
+
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS highplant
+LABEL Description="highplant portable distributions"
+WORKDIR /opt/highplant
+COPY build/highplant/requirements.txt ./
+RUN --mount=type=secret,id=ca_bundle \
+    set -eu; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      ca-certificates curl fonts-dejavu-core golang-go libcairo2 openjdk-21-jdk-headless python3-venv; \
+    rm -rf /var/lib/apt/lists/*; \
+    ca=/etc/ssl/certs/ca-certificates.crt; \
+    if [ -s /run/secrets/ca_bundle ]; then ca=/run/secrets/ca_bundle; fi; \
+    SSL_CERT_FILE="$ca" GOBIN=/usr/local/bin go install github.com/akavel/rsrc@v0.10.2; \
+    go clean -cache -modcache; \
+    python3 -m venv /opt/venv; \
+    /opt/venv/bin/pip install --cert "$ca" --no-cache-dir -r requirements.txt
+COPY build/highplant/ ./
+VOLUME ["/cache", "/out"]
+ENTRYPOINT ["/opt/venv/bin/python", "assemble.py", "--cache", "/cache", "--output", "/out"]
+CMD ["--edition", "rust", "--platform", "linux-x64"]

@@ -4,6 +4,8 @@
 import argparse
 import hashlib
 import json
+import os
+import re
 import shutil
 import subprocess
 import sys
@@ -58,6 +60,41 @@ def test_programs(home, edition, directory):
       debug_adapter(home / "highplant/debugger", program, source / files[-1])
 
 
+def msvc_environment():
+  installer = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
+  location = subprocess.check_output(
+    [installer, "-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+     "-property", "installationPath", "-utf8"], encoding="utf-8-sig", timeout=30).strip()
+  if not location:
+    raise RuntimeError("The C and C++ tests require the Visual Studio x64 build tools.")
+  output = subprocess.check_output(
+    [os.environ["COMSPEC"], "/d", "/u", "/s", "/c", "call vcvars64.bat >nul && set"],
+    cwd=Path(location) / "VC/Auxiliary/Build", encoding="utf-16-le", timeout=60)
+  env = {"CC": "cl", "CXX": "cl"}
+  for line in output.splitlines():
+    key, separator, value = line.partition("=")
+    if separator and key.upper() in {"PATH", "INCLUDE", "LIB", "LIBPATH", "VCINSTALLDIR", "VCTOOLSINSTALLDIR", "WINDOWSSDKDIR"}:
+      env[key.upper()] = value
+  if not shutil.which("cl", path=env["PATH"]):
+    raise RuntimeError("The Visual Studio x64 environment must provide cl.exe.")
+  return env
+
+
+def check_second_compiler(home, work, tools):
+  windows = sys.platform == "win32"
+  compiler = "MSVC" if windows else "Clang"
+  env = msvc_environment() if windows else {"CC": "clang", "CXX": "clang++"}
+  print("Testing C++ and C with", compiler, flush=True)
+  check_editor(home, "cpp", work, tools, env)
+  for language, kind in (("cpp", "CXX"), ("c", "C")):
+    build = work / language / ("test project " + language) / "cmake-build-debug"
+    file, = (build / "CMakeFiles").glob(f"*/CMake{kind}Compiler.cmake")
+    info = file.read_text(encoding="utf-8")
+    assert f'set(CMAKE_{kind}_COMPILER_ID "{compiler}")' in info
+    version = re.search(rf'set\(CMAKE_{kind}_COMPILER_VERSION "([^"]+)"\)', info)
+    print("Verified", language, "in the editor with", compiler, version[1], flush=True)
+
+
 def main():
   cli = argparse.ArgumentParser(description=__doc__)
   cli.add_argument("dist", type=Path)
@@ -65,7 +102,10 @@ def main():
   cli.add_argument("version")
   cli.add_argument("platform")
   cli.add_argument("--editor", action="store_true", help="Run the editor tests on Windows or Linux.")
+  cli.add_argument("--second-compiler", action="store_true", help="Repeat the C and C++ tests with MSVC or Clang.")
   args = cli.parse_args()
+  if args.second_compiler and (not args.editor or sys.platform not in ("win32", "linux")):
+    cli.error("--second-compiler requires --editor on Windows or Linux.")
   with tempfile.TemporaryDirectory() as temp:
     verify_archives(args, Path(temp).resolve())
 
@@ -110,6 +150,8 @@ def verify_archives(args, tools):
         test_programs(home, edition, root)
       if args.editor:
         check_editor(home, edition, root / "editor", tools)
+        if edition == "cpp" and args.second_compiler:
+          check_second_compiler(home, root / "other compiler", tools)
 
 
 if __name__ == "__main__":

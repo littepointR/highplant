@@ -195,8 +195,8 @@ jobs:
         run: |
           cmd=(python build/highplant/tests/archives.py dist assets.json "$VERSION" "$PLATFORM")
           case "$PLATFORM" in
-            linux-x64) xvfb-run -a -s "-screen 0 1600x1000x24" "${cmd[@]}" --editor ;;
-            windows-x64) "${cmd[@]}" --editor ;;
+            linux-x64) xvfb-run -a -s "-screen 0 1600x1000x24" "${cmd[@]}" --editor --second-compiler ;;
+            windows-x64) "${cmd[@]}" --editor --second-compiler ;;
             macos-arm64) "${cmd[@]}" ;;
           esac
 

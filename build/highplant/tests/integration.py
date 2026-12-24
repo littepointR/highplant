@@ -33,7 +33,7 @@ def compile_probe(cache, plugin, probe):
   subprocess.run(args + [BASE / "tests" / source, "-d", probe], check=True)
 
 
-def check_editor(home, edition, work, tools):
+def check_editor(home, edition, work, tools, compiler_env=None):
   native = edition in NATIVE
   probe = tools / ("native.jar" if native else "language.jar")
   compiler = tools / "kotlinc"
@@ -51,7 +51,7 @@ def check_editor(home, edition, work, tools):
                     "-jvm-target", "21", "-classpath", classpath, source, "-d", probe],
                    check=True, cwd=home, timeout=200)
   for language in (["cpp", "c"] if edition == "cpp" else [edition]):
-    run_probe(home, edition, language, probe, work / language)
+    run_probe(home, edition, language, probe, work / language, compiler_env)
 
 
 def extract_sample(home, name, language, root):
@@ -93,7 +93,7 @@ def split_sample(root, language):
       build.write("target_include_directories(hello PRIVATE calculator)\n")
 
 
-def run_probe(home, edition, language, probe, work):
+def run_probe(home, edition, language, probe, work, compiler_env=None):
   name = "highplant-" + edition
   program = home / "bin" / (name + ".exe" if os.name == "nt" else name)
   root = work / ("test project " + language)
@@ -145,7 +145,9 @@ def run_probe(home, edition, language, probe, work):
   if edition == "rust":
     env["RA_LOG_FILE"] = str(server_log)
     env["RA_LOG"] = "warn,rust_analyzer::main_loop=debug,rust_analyzer::flycheck=debug"
-  if os.name == "nt" and edition == "cpp":
+  if compiler_env is not None:
+    env.update(compiler_env)
+  elif os.name == "nt" and edition == "cpp":
     env["CC"] = shutil.which("gcc") or "clang"
     env["CXX"] = shutil.which("g++") or "clang++"
   env["HOME"] = str(work)

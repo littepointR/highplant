@@ -3,6 +3,7 @@ package io.highplant
 
 import com.intellij.DynamicBundle
 import com.intellij.execution.configurations.GeneralCommandLine
+import com.intellij.execution.process.BaseProcessHandler
 import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.components.service
@@ -49,6 +50,7 @@ class NativeLanguage : LspIntegrationProvider {
   override fun fileOpened(project: Project, file: VirtualFile, clientStarter: LspIntegrationProvider.LspClientStarter) {
     val base = project.basePath ?: return
     if (!TrustedProjects.isProjectTrusted(project) || !file.isInLocalFileSystem || language(file) == null) return
+    if (project.service<NativeServers>().closing) return
     if (rust) {
       val root = project.service<CargoProject>().executionRoot(file.toNioPath()) ?: return
       val directory = LocalFileSystem.getInstance().findFileByNioFile(root) ?: return
@@ -69,6 +71,10 @@ internal interface RustAnalyzer : LanguageServer {
 
 internal class NativeServer(project: Project, val root: Path, vararg directories: VirtualFile) :
   LspClientDescriptor(project, if (rust) "rust-analyzer" else "clangd", *directories) {
+  override val lspServerListener = project.service<NativeServers>()
+
+  override fun startServerProcess(): BaseProcessHandler<*> = lspServerListener.start { super.startServerProcess() }
+
   override fun isSupportedFile(file: VirtualFile): Boolean =
     language(file) != null && (!rust || file.isInLocalFileSystem && project.service<CargoProject>().executionRoot(file.toNioPath()) == root)
 

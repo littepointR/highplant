@@ -9,6 +9,9 @@
   <depends>com.intellij.modules.lang</depends>
   <depends>com.intellij.modules.xdebugger</depends>
   <resource-bundle>messages.Highplant</resource-bundle>
+  <applicationListeners>
+    <listener class="io.highplant.StopNativeServers" topic="com.intellij.openapi.project.ProjectCloseListener"/>
+  </applicationListeners>
   <extensions defaultExtensionNs="com.intellij">
     <platform.lsp.integrationProvider implementation="io.highplant.NativeLanguage"/>
     <configurationType implementation="io.highplant.NativeType"/>

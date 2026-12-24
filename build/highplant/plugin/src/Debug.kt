@@ -291,10 +291,17 @@ private class NativeDebug(
 
   override fun terminated(args: TerminatedEventArguments) = stop()
 
+  // CodeLLDB cancels outstanding reads on step, resume and disconnect.
+  private fun finishReads(current: DebugPause?): CompletableFuture<Unit> =
+    current?.invalidate()?.completeOnTimeout(Unit, 2, TimeUnit.SECONDS) ?: CompletableFuture.completedFuture(Unit)
+
   private fun request(op: (IDebugProtocolServer) -> CompletableFuture<*>) {
     val connection = server ?: return
-    pause.getAndSet(null)?.invalidate()
-    op(connection).whenComplete { _, error -> if (error != null) fail(error) }
+    val current = pause.get()
+    finishReads(current).thenCompose {
+      if (ending.get() || closed.get() || pause.get() !== current) CompletableFuture.completedFuture(Unit)
+      else op(connection).thenApply { Unit }
+    }.whenComplete { _, error -> if (error != null) fail(error) }
   }
 
   override fun startPausing() = request { it.pause(PauseArguments().apply { threadId = activeThread }) }
@@ -317,12 +324,13 @@ private class NativeDebug(
 
   override fun stop() {
     if (!ending.compareAndSet(false, true)) return
-    pause.getAndSet(null)?.invalidate()
+    val ready = finishReads(pause.getAndSet(null))
     val connection = server
     if (connection == null) finish(exitCode)
     else {
-      connection.disconnect(DisconnectArguments().apply { terminateDebuggee = true })
-        .orTimeout(3, TimeUnit.SECONDS).whenComplete { _, _ -> finish(exitCode) }
+      ready.thenCompose {
+        connection.disconnect(DisconnectArguments().apply { terminateDebuggee = true }).orTimeout(3, TimeUnit.SECONDS)
+      }.whenComplete { _, _ -> finish(exitCode) }
     }
   }
 

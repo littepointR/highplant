@@ -36,17 +36,25 @@ internal class NativeContext(id: Int, frames: List<NativeFrame>) : XSuspendConte
 
 /** LLDB can reuse the same frame and variable IDs after a step. */
 internal class DebugPause(private val server: IDebugProtocolServer) {
+  private val pending = mutableSetOf<CompletableFuture<*>>()
   @Volatile var active = true
     private set
 
   @Synchronized
-  fun invalidate() {
+  fun invalidate(): CompletableFuture<Unit> {
     active = false
+    // An unavailable variable must not prevent the program from resuming.
+    return CompletableFuture.allOf(*pending.toTypedArray()).handle { _, _ -> }
   }
 
   @Synchronized
-  fun <T> send(request: (IDebugProtocolServer) -> CompletableFuture<T>): CompletableFuture<T>? =
-    if (active) request(server) else null
+  fun <T> send(request: (IDebugProtocolServer) -> CompletableFuture<T>): CompletableFuture<T>? {
+    if (!active) return null
+    val response = request(server)
+    pending.add(response)
+    response.whenComplete { _, _ -> synchronized(this) { pending.remove(response) } }
+    return response
+  }
 }
 
 internal class NativeFrame(private val pause: DebugPause, private val frame: StackFrame) : XStackFrame() {

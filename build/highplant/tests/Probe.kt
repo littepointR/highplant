@@ -62,6 +62,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.eclipse.lsp4j.CompletionParams
 import org.eclipse.lsp4j.DefinitionParams
 import org.eclipse.lsp4j.Position
@@ -128,29 +129,51 @@ class Probe : ProjectActivity {
       }
     }
     editors.openFile(file, FileEditorOpenRequest.withFocus(true))
-    val wrong = "functionDoesNotExist"
-    suspend fun replace(before: String, after: String) = withContext(Dispatchers.EDT) {
-      WriteCommandAction.runWriteCommandAction(project) {
-        check(document.immutableCharSequence.startsWith(before, offset))
-        document.replaceString(offset, offset + before.length, after)
+    suspend fun replace(before: String, after: String) {
+      val expected = withContext(Dispatchers.EDT) {
+        WriteCommandAction.runWriteCommandAction(project) {
+          check(document.immutableCharSequence.startsWith(before, offset))
+          document.replaceString(offset, offset + before.length, after)
+        }
+        PsiDocumentManager.getInstance(project).commitDocument(document)
+        FileDocumentManager.getInstance().saveDocument(document)
+        document.text
       }
-      PsiDocumentManager.getInstance(project).commitDocument(document)
-      FileDocumentManager.getInstance().saveDocument(document)
+      withContext(Dispatchers.IO) {
+        val path = file.toNioPath()
+        check(withTimeoutOrNull(5_000) {
+          while (Files.readString(path).replace("\r\n", "\n") != expected) delay(100)
+          true
+        } == true) { "The saved file differs from the editor after the change to $after." }
+      }
+      log("Saved the call to $after")
     }
-    suspend fun hasError() = withContext(Dispatchers.EDT) {
+    suspend fun errors() = withContext(Dispatchers.EDT) {
       val markup = DocumentMarkupModel.forDocument(document, project, true)
-      markup.allHighlighters.any { mark ->
-        val info = mark.errorStripeTooltip as? HighlightInfo
-        offset + 1 in mark.startOffset until mark.endOffset && info?.severity == HighlightSeverity.ERROR &&
-        wrong in info.description.orEmpty()
+      markup.allHighlighters.mapNotNull { mark ->
+        val info = mark.errorStripeTooltip as? HighlightInfo ?: return@mapNotNull null
+        if (offset + 1 !in mark.startOffset until mark.endOffset) return@mapNotNull null
+        info.description.takeIf { info.severity == HighlightSeverity.ERROR }
       }
     }
-    replace("add", wrong)
-    withTimeout(60_000) { while (!hasError()) delay(200) }
-    log("Reported an undefined function")
-    replace(wrong, "add")
-    withTimeout(40_000) { while (hasError()) delay(200) }
-    log("Cleared the diagnostic after correction")
+    repeat(2) { index ->
+      val wrong = "functionDoesNotExist$index"
+      replace("add", wrong)
+      withTimeout(60_000) { while (errors().none { wrong in it }) delay(200) }
+      log("Reported an undefined function $wrong")
+      replace(wrong, "add")
+      val cleared = withTimeoutOrNull(40_000) {
+        // A new analysis can briefly remove all the markers.
+        var clean = 0
+        while (clean < 5) {
+          delay(200)
+          clean = if (errors().isEmpty()) clean + 1 else 0
+        }
+        true
+      }
+      if (cleared != true) error("The editor still marks the restored call with " + errors())
+      log("Cleared the diagnostic after correction")
+    }
   }
 
   private suspend fun runProbe(project: Project, root: Path) {

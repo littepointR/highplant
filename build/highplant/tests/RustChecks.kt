@@ -44,6 +44,7 @@ import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.platform.lsp.api.LspClientManager
+import com.intellij.platform.lsp.api.LspServerNotificationsHandler
 import com.intellij.platform.lsp.api.LspServerState
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiErrorElement
@@ -57,8 +58,10 @@ import java.awt.Container
 import java.awt.Window
 import java.awt.event.MouseEvent
 import java.awt.event.WindowEvent
+import java.lang.reflect.Proxy
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
 import javax.swing.JCheckBox
 import javax.swing.JComboBox
 import javax.swing.JDialog
@@ -66,6 +69,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.eclipse.lsp4j.ProgressParams
+import org.eclipse.lsp4j.WorkDoneProgressBegin
+import org.eclipse.lsp4j.WorkDoneProgressEnd
+import org.eclipse.lsp4j.jsonrpc.messages.Either
 import org.jdom.Element
 
 internal class RustChecks(private val project: Project, private val file: VirtualFile, private val log: (String) -> Unit) {
@@ -178,6 +185,36 @@ internal class RustChecks(private val project: Project, private val file: Virtua
     log("Converted the field in both directions")
   }
 
+  private fun checkAnalysisRefresh() {
+    val calls = mutableListOf<String>()
+    val type = LspServerNotificationsHandler::class.java
+    val recorder = Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, _ ->
+      calls.add(method.name)
+      CompletableFuture.completedFuture<Void>(null)
+    } as LspServerNotificationsHandler
+    val server = LspClientManager.getInstance(project).getClients(NativeLanguage::class.java)
+      .single { it.state == LspServerState.Running && it.descriptor.isSupportedFile(file) }
+    val client = server.descriptor.createLsp4jClient(recorder)
+    fun progress(token: String, cancellable: Boolean, refresh: Boolean) {
+      calls.clear()
+      val begin = WorkDoneProgressBegin().apply {
+        title = token
+        this.cancellable = true
+      }
+      client.notifyProgress(ProgressParams(Either.forLeft(token), Either.forLeft(begin)))
+      check(begin.cancellable == cancellable && calls == listOf("notifyProgress"))
+      client.notifyProgress(ProgressParams(Either.forLeft(token), Either.forLeft(WorkDoneProgressEnd())))
+      check(calls.count { it == "notifyProgress" } == 2)
+      val updates = calls.filterNot { it == "notifyProgress" }
+      if (refresh) check(updates.sorted() == listOf("refreshInlayHints", "refreshSemanticTokens")) { calls }
+      else check(updates.isEmpty()) { calls }
+    }
+    progress("rustAnalyzer/cachePriming", cancellable = false, refresh = true)
+    progress("rust-analyzer/flycheck/0", cancellable = false, refresh = false)
+    progress("other", cancellable = true, refresh = false)
+    log("Only the end of Rust indexing requested new hints and semantic colors")
+  }
+
   suspend fun checkEditor() {
     val manager = FileEditorManager.getInstance(project)
     manager.openFile(file, FileEditorOpenRequest.withFocus(true))
@@ -203,6 +240,7 @@ internal class RustChecks(private val project: Project, private val file: Virtua
         delay(250)
       }
     }
+    checkAnalysisRefresh()
     withContext(Dispatchers.EDT) {
       val psi = requireNotNull(PsiManager.getInstance(project).findFile(file))
       val builder = LanguageStructureViewBuilder.getInstance().getStructureViewBuilder(psi) as TreeBasedStructureViewBuilder

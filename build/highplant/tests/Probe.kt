@@ -1,6 +1,7 @@
 // This test is loaded only into a disposable project in a separate IDE process.
 package io.highplant.tests
 
+import com.intellij.codeInsight.daemon.impl.HighlightInfo
 import com.intellij.execution.ProgramRunnerUtil
 import com.intellij.execution.RunManager
 import com.intellij.execution.executors.DefaultDebugExecutor
@@ -9,24 +10,35 @@ import com.intellij.execution.process.ProcessEvent
 import com.intellij.execution.process.ProcessListener
 import com.intellij.execution.ui.RunContentManager
 import com.intellij.ide.DataManager
+import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionUiKind
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
 import com.intellij.openapi.actionSystem.DataKey
+import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.actionSystem.impl.SimpleDataContext
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.WriteAction
+import com.intellij.openapi.application.smartReadAction
+import com.intellij.openapi.command.WriteCommandAction
+import com.intellij.openapi.editor.impl.DocumentMarkupModel
+import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorOpenRequest
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.startup.ProjectActivity
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.platform.lsp.api.LspClientManager
 import com.intellij.platform.lsp.api.LspServerState
+import com.intellij.psi.PsiDocumentManager
+import com.intellij.psi.PsiManager
+import com.intellij.refactoring.rename.RenameHandlerRegistry
 import com.intellij.xdebugger.XDebuggerManager
 import com.intellij.xdebugger.XDebuggerUtil
 import com.intellij.xdebugger.evaluation.XDebuggerEvaluator
@@ -68,13 +80,77 @@ class Probe : ProjectActivity {
     val root = Path.of(System.getProperty("highplant.test.project"))
     if (project.basePath?.let { Path.of(it) } != root) return
     try {
-      withTimeout(300_000) { runProbe(project, root) }
+      withTimeout(450_000) { runProbe(project, root) }
       log("SUCCESS")
+      val app = ApplicationManager.getApplication()
+      app.invokeLater { app.exit(true, true, false) }
     }
     catch (error: Throwable) {
       log("FAILURE " + error.stackTraceToString())
       throw error
     }
+  }
+
+  private suspend fun checkEditor(project: Project, file: VirtualFile, rust: Boolean) {
+    val document = smartReadAction(project) {
+      check(ProjectRootManager.getInstance(project).projectSdk == null) { "A native project acquired a project SDK." }
+      requireNotNull(FileDocumentManager.getInstance().getDocument(file))
+    }
+    val editors = FileEditorManager.getInstance(project)
+    editors.openFile(file, FileEditorOpenRequest.withFocus(true))
+    val offset = document.immutableCharSequence.indexOf("add(20")
+    check(offset >= 0)
+    withContext(Dispatchers.EDT) {
+      val editor = requireNotNull(editors.selectedTextEditor)
+      check(editor.document == document)
+      editor.caretModel.moveToOffset(offset + 1)
+      val data = SimpleDataContext.builder()
+        .setParent(DataManager.getInstance().getDataContext(editor.contentComponent))
+        .add(CommonDataKeys.PROJECT, project)
+        .add(CommonDataKeys.EDITOR, editor)
+        .add(CommonDataKeys.VIRTUAL_FILE, file)
+        .add(CommonDataKeys.PSI_FILE, requireNotNull(PsiManager.getInstance(project).findFile(file)))
+        .build()
+      check(RenameHandlerRegistry.getInstance().hasAvailableHandler(data))
+      val action = requireNotNull(ActionManager.getInstance().getAction("GotoDeclaration"))
+      val event = AnActionEvent.createEvent(action, data, null, "HighplantTest", ActionUiKind.NONE, null)
+      check(ActionUtil.performAction(action, event).isPerformed)
+    }
+    withTimeout(40_000) {
+      while (true) {
+        val name = withContext(Dispatchers.EDT) { editors.selectedTextEditor?.virtualFile?.name }
+        if (name != null && name != file.name) {
+          check(if (rust) name == "arithmetic.rs" else name.startsWith("add.")) { name }
+          log("Opened declaration " + name)
+          break
+        }
+        delay(100)
+      }
+    }
+    editors.openFile(file, FileEditorOpenRequest.withFocus(true))
+    val wrong = "functionDoesNotExist"
+    suspend fun replace(before: String, after: String) = withContext(Dispatchers.EDT) {
+      WriteCommandAction.runWriteCommandAction(project) {
+        check(document.immutableCharSequence.startsWith(before, offset))
+        document.replaceString(offset, offset + before.length, after)
+      }
+      PsiDocumentManager.getInstance(project).commitDocument(document)
+      FileDocumentManager.getInstance().saveDocument(document)
+    }
+    suspend fun hasError() = withContext(Dispatchers.EDT) {
+      val markup = DocumentMarkupModel.forDocument(document, project, true)
+      markup.allHighlighters.any { mark ->
+        val info = mark.errorStripeTooltip as? HighlightInfo
+        offset + 1 in mark.startOffset until mark.endOffset && info?.severity == HighlightSeverity.ERROR &&
+        wrong in info.description.orEmpty()
+      }
+    }
+    replace("add", wrong)
+    withTimeout(60_000) { while (!hasError()) delay(200) }
+    log("Reported an undefined function")
+    replace(wrong, "add")
+    withTimeout(40_000) { while (hasError()) delay(200) }
+    log("Cleared the diagnostic after correction")
   }
 
   private suspend fun runProbe(project: Project, root: Path) {
@@ -217,6 +293,7 @@ class Probe : ProjectActivity {
         delay(500)
       }
     }
+    checkEditor(project, file, rust)
     invoke("Debug")
     val debugger = XDebuggerManager.getInstance(project)
     withTimeout(45_000) {
@@ -268,7 +345,11 @@ class Probe : ProjectActivity {
     // LLDB can stop several times on the same Rust macro.
     for (step in 1..8) {
       val previous = session.suspendContext
-      withContext(Dispatchers.EDT) { session.stepOver(false) }
+      withContext(Dispatchers.EDT) {
+        // Step while the variables view still has requests in flight.
+        if (step == 1) repeat(4) { frame.computeChildren(tree) }
+        session.stepOver(false)
+      }
       withTimeout(25_000) {
         while (!session.isSuspended || session.suspendContext === previous) {
           check(!session.isStopped) { "Program exited while stepping" }

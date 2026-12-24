@@ -1,6 +1,7 @@
 // Copyright highplant contributors. Licensed under Apache-2.0.
 package io.highplant.tests
 
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.smartReadAction
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorOpenRequest
@@ -42,6 +43,8 @@ class LanguageProbe : ProjectActivity {
         }
       }
       Files.writeString(result, "Opened and resolved a local variable in " + file.name + "\nSUCCESS\n")
+      val app = ApplicationManager.getApplication()
+      app.invokeLater { app.exit(true, true, false) }
     }
     catch (error: Throwable) {
       Files.writeString(result, "FAILURE " + error.stackTraceToString())

@@ -147,7 +147,7 @@ def run_probe(home, edition, language, probe, work):
     try:
       offset = 0
       deadline = time.monotonic() + 600
-      while time.monotonic() < deadline and process.poll() is None:
+      while time.monotonic() < deadline:
         if result.exists():
           text = result.read_text(encoding="utf-8", errors="replace")
           if len(text) > offset:
@@ -156,9 +156,14 @@ def run_probe(home, edition, language, probe, work):
           if "FAILURE " in text:
             raise RuntimeError(f"The {language} integration test failed.")
           if text.endswith("SUCCESS\n"):
+            if process.wait(timeout=90) != 0:
+              raise RuntimeError(f"The {language} editor exited with code {process.returncode}.")
             if " SEVERE " in log.read_text(encoding="utf-8", errors="replace"):
               raise RuntimeError("The IDE logged a severe error.")
+            print("Closed the editor for", language, flush=True)
             return
+        if process.poll() is not None:
+          break
         time.sleep(0.5)
       raise RuntimeError(f"No result for {language}. Exit code {process.poll()}.")
     except Exception:

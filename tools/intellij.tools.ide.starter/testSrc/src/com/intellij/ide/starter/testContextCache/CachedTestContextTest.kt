@@ -4,6 +4,7 @@ import com.intellij.tools.ide.performanceTesting.commands.SdkObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.condition.EnabledOnOs
 import org.junit.jupiter.api.condition.OS
@@ -169,6 +170,20 @@ class CachedTestContextTest {
       currentContext.wipeSystemDir()
 
       assertFalse(sharedIndexFile.exists(), "wipeSystemDir must discard the shared state")
+    }
+  }
+
+  @Test
+  fun `createCurrentTestContext preserves cleanUpDescendantsOnExit`() {
+    withTestHomes("descendant-cleanup") { cachedTestHome, currentTestHomeA, _ ->
+      val cachedContext = createDummyTestContext("CachedTestContextTest-cached-descendant-cleanup", cachedTestHome).apply {
+        cleanUpDescendantsOnExit = true
+      }
+      val cachedTestContext = CachedTestContext(cachedContext)
+
+      val currentContext = cachedTestContext.createCurrentTestContext(currentTestHomeA.fileName.toString())
+
+      assertTrue(currentContext.cleanUpDescendantsOnExit)
     }
   }
 }

@@ -2,6 +2,7 @@
 package org.jetbrains.plugins.groovy.lang.completion;
 
 import com.intellij.codeInsight.JavaTailTypes;
+import com.intellij.codeInsight.ModNavigatorTailType;
 import com.intellij.codeInsight.TailType;
 import com.intellij.codeInsight.TailTypes;
 import com.intellij.codeInsight.completion.CompletionParameters;
@@ -14,6 +15,8 @@ import com.intellij.codeInsight.lookup.LookupElementBuilder;
 import com.intellij.codeInsight.lookup.TailTypeDecorator;
 import com.intellij.java.syntax.parser.JavaKeywords;
 import com.intellij.lang.ASTNode;
+import com.intellij.openapi.editor.Document;
+import com.intellij.openapi.editor.ModNavigator;
 import com.intellij.patterns.ElementPattern;
 import com.intellij.patterns.PsiElementPattern;
 import com.intellij.patterns.PsiJavaPatterns;
@@ -28,6 +31,8 @@ import com.intellij.psi.templateLanguages.OuterLanguageElement;
 import com.intellij.psi.util.PsiTreeUtil;
 import com.intellij.util.ArrayUtil;
 import com.intellij.util.ArrayUtilRt;
+import com.intellij.util.text.CharArrayUtil;
+import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.plugins.groovy.codeInspection.utils.ControlFlowUtils;
 import org.jetbrains.plugins.groovy.config.GroovyConfigUtils;
@@ -132,30 +137,40 @@ public final class GroovyCompletionData {
       ))
     );
 
+  /**
+   * Receives a keyword suggested at the completion position and the tail to insert after it.
+   */
+  @ApiStatus.Internal
+  @FunctionalInterface
+  public interface KeywordConsumer {
+    void consume(@NotNull String keyword, @NotNull ModNavigatorTailType tail);
+  }
+
   public static void addGroovyKeywords(CompletionParameters parameters, GroovyCompletionConsumer consumer) {
-    PsiElement position = parameters.getPosition();
+    addGroovyKeywords(parameters.getPosition(), lookupElements(consumer));
+  }
+
+  /**
+   * Turns each keyword into a lookup element of the classic completion.
+   */
+  private static KeywordConsumer lookupElements(GroovyCompletionConsumer consumer) {
+    return (word, tail) -> consumer.consume(JavaKeywords.IF.equals(word) ? ifKeyword() : keyword(word, tail));
+  }
+
+  @ApiStatus.Internal
+  public static void addGroovyKeywords(@NotNull PsiElement position, @NotNull KeywordConsumer consumer) {
     PsiElement parent = position.getParent();
     if (parent instanceof GrLiteral) {
       return;
     }
 
     if (STATEMENT_START.accepts(position)) {
-      consumer.consume(LookupElementBuilder.create("if").bold().withInsertHandler(new InsertHandler<>() {
-        @Override
-        public void handleInsert(@NotNull InsertionContext context, @NotNull LookupElement item) {
-          if (context.getCompletionChar() != ' ') {
-            JavaTailTypes.IF_LPARENTH.processTail(context.getEditor(), context.getTailOffset());
-          }
-          if (context.getCompletionChar() == '(') {
-            context.setAddCompletionChar(false);
-          }
-        }
-      }));
+      consumer.consume(JavaKeywords.IF, JavaTailTypes.IF_LPARENTH);
     }
 
     final String[] extendsImplements = addExtendsImplements(position);
     for (String keyword : extendsImplements) {
-      consumer.consume(keyword(keyword, TailTypes.humbleSpaceBeforeWordType()));
+      consumer.consume(keyword, ModNavigatorTailType.humbleSpaceBeforeWordType());
     }
     if (extendsImplements.length > 0) {
       return;
@@ -168,26 +183,26 @@ public final class GroovyCompletionData {
     }
 
     if (afterAtInType(position)) {
-      consumer.consume(keyword(JavaKeywords.INTERFACE, TailTypes.humbleSpaceBeforeWordType()));
+      consumer.consume(JavaKeywords.INTERFACE, ModNavigatorTailType.humbleSpaceBeforeWordType());
     }
 
     if (!psiElement().afterLeaf(".", ".&", "@", "*.", "?.").accepts(position)) {
       if (afterAbstractMethod(position, false, true)) {
-        consumer.consume(keyword(JavaKeywords.THROWS, TailTypes.humbleSpaceBeforeWordType()));
+        consumer.consume(JavaKeywords.THROWS, ModNavigatorTailType.humbleSpaceBeforeWordType());
         if (afterAbstractMethod(position, false, false)) return;
       }
 
       if (suggestPackage(position)) {
-        consumer.consume(keyword(JavaKeywords.PACKAGE, TailTypes.humbleSpaceBeforeWordType()));
+        consumer.consume(JavaKeywords.PACKAGE, ModNavigatorTailType.humbleSpaceBeforeWordType());
       }
       if (suggestImport(position)) {
-        consumer.consume(keyword(JavaKeywords.IMPORT, TailTypes.humbleSpaceBeforeWordType()));
+        consumer.consume(JavaKeywords.IMPORT, ModNavigatorTailType.humbleSpaceBeforeWordType());
       }
 
       addTypeDefinitionKeywords(consumer, position);
 
       if (isAfterAnnotationMethodIdentifier(position)) {
-        consumer.consume(keyword(JavaKeywords.DEFAULT, TailTypes.humbleSpaceBeforeWordType()));
+        consumer.consume(JavaKeywords.DEFAULT, ModNavigatorTailType.humbleSpaceBeforeWordType());
       }
 
       addExtendsForTypeParams(position, consumer);
@@ -196,9 +211,9 @@ public final class GroovyCompletionData {
 
       if (parent instanceof GrExpression || isInfixOperatorPosition(position)) {
         addKeywords(consumer, false, JavaKeywords.TRUE, JavaKeywords.FALSE, JavaKeywords.NULL, JavaKeywords.SUPER, JavaKeywords.THIS);
-        consumer.consume(keyword(JavaKeywords.NEW, TailTypes.humbleSpaceBeforeWordType()));
+        consumer.consume(JavaKeywords.NEW, ModNavigatorTailType.humbleSpaceBeforeWordType());
         if (GroovyConfigUtils.isAtLeastGroovy40(position)) {
-          consumer.consume(keyword(JavaKeywords.SWITCH, JavaTailTypes.SWITCH_LPARENTH));
+          consumer.consume(JavaKeywords.SWITCH, JavaTailTypes.SWITCH_LPARENTH);
         }
         if (GroovyConfigUtils.isAtLeastGroovy60(position)) {
           addKeywords(consumer, false, "async", "await");
@@ -209,7 +224,7 @@ public final class GroovyCompletionData {
       }
 
       if (isAfterForParameter(position)) {
-        consumer.consume(keyword("in", TailTypes.humbleSpaceBeforeWordType()));
+        consumer.consume("in", ModNavigatorTailType.humbleSpaceBeforeWordType());
       }
       if (isInfixOperatorPosition(position)) {
         addKeywords(consumer, true, "as", "in", JavaKeywords.INSTANCEOF);
@@ -287,7 +302,7 @@ public final class GroovyCompletionData {
     return parent instanceof GrArgumentList || parent instanceof GrBinaryExpression;
   }
 
-  private static void addExtendsForTypeParams(PsiElement position, GroovyCompletionConsumer consumer) {
+  private static void addExtendsForTypeParams(PsiElement position, KeywordConsumer consumer) {
     if (GroovyCompletionUtil.isWildcardCompletion(position)) {
       addKeywords(consumer, true, JavaKeywords.EXTENDS, JavaKeywords.SUPER);
     }
@@ -302,6 +317,10 @@ public final class GroovyCompletionData {
   }
 
   public static void addModifiers(PsiElement position, GroovyCompletionConsumer result) {
+    addModifiers(position, lookupElements(result));
+  }
+
+  private static void addModifiers(PsiElement position, KeywordConsumer result) {
     PsiClass scope = PsiTreeUtil.getParentOfType(position, PsiClass.class);
     PsiModifierList modifierList = ModifierChooser.findModifierList(position);
     addKeywords(result, true, ModifierChooser.addMemberModifiers(modifierList, scope != null && scope.isInterface(), position));
@@ -310,7 +329,7 @@ public final class GroovyCompletionData {
     }
   }
 
-  private static void addTypeDefinitionKeywords(GroovyCompletionConsumer result, PsiElement position) {
+  private static void addTypeDefinitionKeywords(KeywordConsumer result, PsiElement position) {
     if (suggestClassInterfaceEnum(position)) {
       addKeywords(result, true, JavaKeywords.CLASS, JavaKeywords.INTERFACE, JavaKeywords.ENUM, JavaKeywords.RECORD, GroovyTokenTypes.kTRAIT.toString());
     }
@@ -375,8 +394,12 @@ public final class GroovyCompletionData {
   }
 
   public static void addKeywords(GroovyCompletionConsumer consumer, boolean space, String... keywords) {
+    addKeywords(lookupElements(consumer), space, keywords);
+  }
+
+  private static void addKeywords(KeywordConsumer consumer, boolean space, String... keywords) {
     for (String s : keywords) {
-      consumer.consume(keyword(s, space ? TailTypes.humbleSpaceBeforeWordType() : TailTypes.noneType()));
+      consumer.consume(s, space ? ModNavigatorTailType.humbleSpaceBeforeWordType() : ModNavigatorTailType.noneType());
     }
   }
 
@@ -385,38 +408,53 @@ public final class GroovyCompletionData {
     return tail != TailTypes.noneType() ? OverridableSpace.create(element, tail) : element;
   }
 
-  private static void registerControlCompletion(PsiElement context, GroovyCompletionConsumer result) {
+  /**
+   * Unlike the other keywords, {@code if} completed with a space gets no parentheses, and a typed {@code (} is not inserted twice.
+   */
+  private static LookupElement ifKeyword() {
+    return LookupElementBuilder.create(JavaKeywords.IF).bold().withInsertHandler(new InsertHandler<>() {
+      @Override
+      public void handleInsert(@NotNull InsertionContext context, @NotNull LookupElement item) {
+        if (context.getCompletionChar() != ' ') {
+          JavaTailTypes.IF_LPARENTH.processTail(context.getEditor(), context.getTailOffset());
+        }
+        if (context.getCompletionChar() == '(') {
+          context.setAddCompletionChar(false);
+        }
+      }
+    });
+  }
+
+  private static void registerControlCompletion(PsiElement context, KeywordConsumer result) {
     if (isControlStructure(context)) {
-      result.consume(keyword(JavaKeywords.TRY, JavaTailTypes.TRY_LBRACE));
-      result.consume(keyword(JavaKeywords.WHILE, JavaTailTypes.WHILE_LPARENTH));
-      result.consume(keyword(JavaKeywords.SWITCH, JavaTailTypes.SWITCH_LPARENTH));
-      result.consume(keyword(JavaKeywords.FOR, JavaTailTypes.FOR_LPARENTH));
-      result.consume(keyword(JavaKeywords.THROW, TailTypes.humbleSpaceBeforeWordType()));
-      result.consume(keyword(JavaKeywords.ASSERT, TailTypes.humbleSpaceBeforeWordType()));
-      result.consume(keyword(JavaKeywords.SYNCHRONIZED, JavaTailTypes.SYNCHRONIZED_LPARENTH));
-      result.consume(keyword(JavaKeywords.RETURN, hasReturnValue(context) ? TailTypes.humbleSpaceBeforeWordType() : TailTypes.noneType()));
+      result.consume(JavaKeywords.TRY, JavaTailTypes.TRY_LBRACE);
+      result.consume(JavaKeywords.WHILE, JavaTailTypes.WHILE_LPARENTH);
+      result.consume(JavaKeywords.SWITCH, JavaTailTypes.SWITCH_LPARENTH);
+      result.consume(JavaKeywords.FOR, JavaTailTypes.FOR_LPARENTH);
+      result.consume(JavaKeywords.THROW, ModNavigatorTailType.humbleSpaceBeforeWordType());
+      result.consume(JavaKeywords.ASSERT, ModNavigatorTailType.humbleSpaceBeforeWordType());
+      result.consume(JavaKeywords.SYNCHRONIZED, JavaTailTypes.SYNCHRONIZED_LPARENTH);
+      result.consume(JavaKeywords.RETURN, hasReturnValue(context) ? ModNavigatorTailType.humbleSpaceBeforeWordType() : ModNavigatorTailType.noneType());
     }
     if (inCaseSection(context)) {
-      boolean isArrowAllowed = GroovyConfigUtils.isAtLeastGroovy40(context);
-      TailType defaultType = isArrowAllowed ? JavaTailTypes.CASE_ARROW : TailTypes.caseColonType();
-      result.consume(keyword(JavaKeywords.CASE, TailTypes.humbleSpaceBeforeWordType()));
-      result.consume(keyword(JavaKeywords.DEFAULT, defaultType));
+      result.consume(JavaKeywords.CASE, ModNavigatorTailType.humbleSpaceBeforeWordType());
+      result.consume(JavaKeywords.DEFAULT, defaultLabelTail(context));
     }
     if (afterTry(context)) {
-      result.consume(keyword(JavaKeywords.CATCH, JavaTailTypes.CATCH_LPARENTH));
-      result.consume(keyword(JavaKeywords.FINALLY, JavaTailTypes.FINALLY_LBRACE));
+      result.consume(JavaKeywords.CATCH, JavaTailTypes.CATCH_LPARENTH);
+      result.consume(JavaKeywords.FINALLY, JavaTailTypes.FINALLY_LBRACE);
     }
     if (afterIfOrElse(context)) {
-      result.consume(keyword(JavaKeywords.ELSE, TailTypes.humbleSpaceBeforeWordType()));
+      result.consume(JavaKeywords.ELSE, ModNavigatorTailType.humbleSpaceBeforeWordType());
     }
     if (WHILE_KEYWORD_POSITION.accepts(context)) {
-      result.consume(keyword(JavaKeywords.WHILE, JavaTailTypes.WHILE_LPARENTH));
+      result.consume(JavaKeywords.WHILE, JavaTailTypes.WHILE_LPARENTH);
     }
 
     if (isCommandCallWithOneArg(context)) {
-      result.consume(keyword(JavaKeywords.ASSERT, TailTypes.humbleSpaceBeforeWordType()));
+      result.consume(JavaKeywords.ASSERT, ModNavigatorTailType.humbleSpaceBeforeWordType());
       if (hasReturnValue(context)) {
-        result.consume(keyword(JavaKeywords.RETURN, TailTypes.humbleSpaceBeforeWordType()));
+        result.consume(JavaKeywords.RETURN, ModNavigatorTailType.humbleSpaceBeforeWordType());
       }
     }
   }
@@ -588,6 +626,44 @@ public final class GroovyCompletionData {
 
     return false;
   }
+
+  /**
+   * The tail of {@code default}: the arrow or the colon that the other labels of the switch use, as Java chooses by the labels
+   * ({@code JavaTailTypes.forSwitchLabel}). A switch without labels gets the arrow from Groovy 4 on.
+   */
+  private static ModNavigatorTailType defaultLabelTail(PsiElement context) {
+    GrSwitchElement switchElement = PsiTreeUtil.getParentOfType(context, GrSwitchElement.class, true, GrCodeBlock.class);
+    if (switchElement != null) {
+      for (GrCaseSection section : switchElement.getCaseSections()) {
+        if (section.getArrow() != null) return CASE_ARROW;
+        if (section.getColon() != null) return ModNavigatorTailType.caseColonType();
+      }
+    }
+    return GroovyConfigUtils.isAtLeastGroovy40(context) ? CASE_ARROW : ModNavigatorTailType.caseColonType();
+  }
+
+  /**
+   * Inserts {@code " -> "} after a label unless an arrow follows already. Unlike {@code JavaTailTypes.CASE_ARROW}, it does not look for
+   * a Java {@code case} or {@code default} token before the tail, which a Groovy file has none of.
+   */
+  private static final ModNavigatorTailType CASE_ARROW = new ModNavigatorTailType() {
+    private static final String ARROW = " -> ";
+
+    @Override
+    public int processTail(@NotNull ModNavigator navigator, int tailOffset) {
+      Document document = navigator.getDocument();
+      CharSequence chars = document.getCharsSequence();
+      int offset = CharArrayUtil.shiftForward(chars, tailOffset, " \t");
+      if (CharArrayUtil.regionMatches(chars, offset, "->")) return tailOffset;
+      document.insertString(tailOffset, ARROW);
+      return moveCaret(navigator, tailOffset, ARROW.length());
+    }
+
+    @Override
+    public String toString() {
+      return "CASE_ARROW";
+    }
+  };
 
   private static boolean inCaseSection(PsiElement context) {
     if (context.getParent() instanceof GrReferenceExpression ref && ref.getParent() instanceof GrCaseSection) {
@@ -847,7 +923,7 @@ public final class GroovyCompletionData {
         GroovyCompletionUtil.isNewStatement(context, false);
   }
 
-  private static void addVarVal(GroovyCompletionConsumer consumer, PsiElement context) {
+  private static void addVarVal(KeywordConsumer consumer, PsiElement context) {
     if (!GroovyConfigUtils.isAtLeastGroovy30(context)) return;
     boolean addVal = GroovyConfigUtils.isAtLeastGroovy60(context);
     PsiElement parent = context.getParent();

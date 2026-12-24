@@ -105,7 +105,6 @@ val packagingContentBuildStepsToSkip: PersistentSet<String> = persistentSetOf(
   BuildOptions.VERIFY_CLASS_FILE_VERSIONS,
   BuildOptions.ARCHIVE_PLUGINS,
   BuildOptions.WINDOWS_EXE_INSTALLER_STEP,
-  BuildOptions.REPAIR_UTILITY_BUNDLE_STEP,
   SoftwareBillOfMaterials.STEP_ID,
   BuildOptions.LINUX_ARTIFACTS_STEP,
   BuildOptions.THIRD_PARTY_LIBRARIES_LIST_STEP,
@@ -403,18 +402,35 @@ internal fun <T> doRunTestBuild(
   }
 }
 
+/**
+ * Checks the embedded frontend of a distribution that the build scripts did not build. [repositoryFiles] are its runtime module repositories.
+ */
+fun checkEmbeddedFrontendOfDistribution(context: BuildContext, repositoryFiles: List<Path>, softly: SoftAssertions) {
+  taskScope {
+    checkEmbeddedFrontendIntegrity(checkThatBundledPluginInFrontendArePresent = true, softly = softly, context = context, repositoryFiles = repositoryFiles)
+    join()
+  }
+}
+
 private fun TaskScope.checkEmbeddedFrontendIntegrity(
   checkThatBundledPluginInFrontendArePresent: Boolean,
   softly: SoftAssertions,
   context: BuildContext,
+  repositoryFiles: List<Path> = RuntimeModuleRepositoryChecker.findRepositoryFiles(context),
 ) {
   val frontendRootModule = context.productProperties.embeddedFrontendRootModule ?: return
-  RuntimeModuleRepositoryChecker.checkProductModules(productModulesModule = frontendRootModule, context = context, softly = softly)
+  RuntimeModuleRepositoryChecker.checkProductModules(productModulesModule = frontendRootModule, context = context, softly = softly, repositoryFiles = repositoryFiles)
   if (checkThatBundledPluginInFrontendArePresent) {
-    RuntimeModuleRepositoryChecker.checkBundledPluginsArePresent(productModulesModule = frontendRootModule, context = context, isEmbeddedVariant = true, softly = softly)
+    RuntimeModuleRepositoryChecker.checkBundledPluginsArePresent(
+      productModulesModule = frontendRootModule,
+      context = context,
+      isEmbeddedVariant = true,
+      softly = softly,
+      repositoryFiles = repositoryFiles,
+    )
   }
   fork("check embedded frontend integrity") {
-    RuntimeModuleRepositoryChecker.checkIntegrityOfEmbeddedFrontend(frontendRootModule, context, softly)
+    RuntimeModuleRepositoryChecker.checkIntegrityOfEmbeddedFrontend(frontendRootModule, context, softly, repositoryFiles)
   }
   fork("check keymap plugins of the embedded frontend") {
     checkKeymapPluginsAreBundledWithFrontend(frontendRootModule, context, softly)

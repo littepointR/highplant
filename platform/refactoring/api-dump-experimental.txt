@@ -64,6 +64,7 @@
 - f:getExecution():com.intellij.refactoring.modplan.ModPlanExecution
 - f:getUsages():java.util.List
 - f:getWriteEvents():java.util.function.Supplier
+- f:withRename(com.intellij.modcommand.ModStartRename):com.intellij.refactoring.modplan.ModPlan$AcceptedPlan
 *f:com.intellij.refactoring.modplan.ModPlan$Companion
 - f:createPlan(java.util.List,com.intellij.refactoring.modplan.ModPlanConflicts,java.lang.String,java.lang.String,com.intellij.psi.PsiElement,Z):com.intellij.refactoring.modplan.ModPlan
 - f:createPlan(java.util.List,com.intellij.refactoring.modplan.ModPlanConflicts,java.lang.String,java.lang.String,com.intellij.psi.PsiElement,Z,java.util.List):com.intellij.refactoring.modplan.ModPlan
@@ -180,6 +181,7 @@
 - f:toShowConflicts(com.intellij.psi.PsiElement):java.util.Map
 - f:toShowConflictsWithNonCodeUsages(com.intellij.psi.PsiElement):java.util.Map
 *f:com.intellij.refactoring.modplan.ModPlanConflicts$Builder
+- f:addBrokenConflicts(com.intellij.util.containers.MultiMap):com.intellij.refactoring.modplan.ModPlanConflicts$Builder
 - f:broken(com.intellij.psi.PsiElement,java.lang.String):com.intellij.refactoring.modplan.ModPlanConflicts$Builder
 - f:build():com.intellij.refactoring.modplan.ModPlanConflicts
 - f:changedNonCodeUsage(com.intellij.psi.PsiElement,com.intellij.openapi.util.TextRange):com.intellij.refactoring.modplan.ModPlanConflicts$Builder

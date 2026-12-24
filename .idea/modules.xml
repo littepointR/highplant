@@ -888,6 +888,7 @@
       <module fileurl="file://$PROJECT_DIR$/json/networknt.wrapper/intellij.json.networknt.wrapper.iml" filepath="$PROJECT_DIR$/json/networknt.wrapper/intellij.json.networknt.wrapper.iml" />
       <module fileurl="file://$PROJECT_DIR$/json/networknt.wrapper/tests/intellij.json.networknt.wrapper.tests.iml" filepath="$PROJECT_DIR$/json/networknt.wrapper/tests/intellij.json.networknt.wrapper.tests.iml" />
       <module fileurl="file://$PROJECT_DIR$/json/plugin/intellij.json.plugin.iml" filepath="$PROJECT_DIR$/json/plugin/intellij.json.plugin.iml" />
+      <module fileurl="file://$PROJECT_DIR$/json/schema/intellij.json.schema.iml" filepath="$PROJECT_DIR$/json/schema/intellij.json.schema.iml" />
       <module fileurl="file://$PROJECT_DIR$/json/spellchecker/intellij.json.spellchecker.iml" filepath="$PROJECT_DIR$/json/spellchecker/intellij.json.spellchecker.iml" />
       <module fileurl="file://$PROJECT_DIR$/json/structureView/intellij.json.structureView.iml" filepath="$PROJECT_DIR$/json/structureView/intellij.json.structureView.iml" />
       <module fileurl="file://$PROJECT_DIR$/json/syntax/intellij.json.syntax.iml" filepath="$PROJECT_DIR$/json/syntax/intellij.json.syntax.iml" />
@@ -2357,6 +2358,7 @@
       <module fileurl="file://$PROJECT_DIR$/python/conda/intellij.python.community.impl.conda.iml" filepath="$PROJECT_DIR$/python/conda/intellij.python.community.impl.conda.iml" />
       <module fileurl="file://$PROJECT_DIR$/python/conda/common/intellij.python.community.impl.conda.common.iml" filepath="$PROJECT_DIR$/python/conda/common/intellij.python.community.impl.conda.common.iml" />
       <module fileurl="file://$PROJECT_DIR$/python/conda/frontend/intellij.python.community.impl.conda.frontend.iml" filepath="$PROJECT_DIR$/python/conda/frontend/intellij.python.community.impl.conda.frontend.iml" />
+      <module fileurl="file://$PROJECT_DIR$/python/conda/jsonSchema/intellij.python.community.impl.conda.jsonSchema.iml" filepath="$PROJECT_DIR$/python/conda/jsonSchema/intellij.python.community.impl.conda.jsonSchema.iml" />
       <module fileurl="file://$PROJECT_DIR$/python/conda/tests/intellij.python.community.impl.conda.tests.iml" filepath="$PROJECT_DIR$/python/conda/tests/intellij.python.community.impl.conda.tests.iml" />
       <module fileurl="file://$PROJECT_DIR$/python/installer/intellij.python.community.impl.installer.iml" filepath="$PROJECT_DIR$/python/installer/intellij.python.community.impl.installer.iml" />
       <module fileurl="file://$PROJECT_DIR$/python/jcef/intellij.python.community.impl.jcef.iml" filepath="$PROJECT_DIR$/python/jcef/intellij.python.community.impl.jcef.iml" />
@@ -2459,6 +2461,7 @@
       <module fileurl="file://$PROJECT_DIR$/python/python-pytools-runtime/backend/intellij.python.pytools.backend.runtime.iml" filepath="$PROJECT_DIR$/python/python-pytools-runtime/backend/intellij.python.pytools.backend.runtime.iml" />
       <module fileurl="file://$PROJECT_DIR$/python/python-pytools/common/intellij.python.pytools.common.iml" filepath="$PROJECT_DIR$/python/python-pytools/common/intellij.python.pytools.common.iml" />
       <module fileurl="file://$PROJECT_DIR$/python/python-pytools/frontend/intellij.python.pytools.frontend.iml" filepath="$PROJECT_DIR$/python/python-pytools/frontend/intellij.python.pytools.frontend.iml" />
+      <module fileurl="file://$PROJECT_DIR$/python/python-pytools/rpc.backend/intellij.python.pytools.rpc.backend.iml" filepath="$PROJECT_DIR$/python/python-pytools/rpc.backend/intellij.python.pytools.rpc.backend.iml" />
       <module fileurl="file://$PROJECT_DIR$/python/python-pytools/tests/intellij.python.pytools.tests.iml" filepath="$PROJECT_DIR$/python/python-pytools/tests/intellij.python.pytools.tests.iml" />
       <module fileurl="file://$PROJECT_DIR$/python/python-refactoring/intellij.python.refactoring.iml" filepath="$PROJECT_DIR$/python/python-refactoring/intellij.python.refactoring.iml" />
       <module fileurl="file://$PROJECT_DIR$/python/python-requirements/backend/intellij.python.requirements.backend.iml" filepath="$PROJECT_DIR$/python/python-requirements/backend/intellij.python.requirements.backend.iml" />
@@ -2472,6 +2475,7 @@
       <module fileurl="file://$PROJECT_DIR$/python/python-sdk/backend/intellij.python.sdk.backend.iml" filepath="$PROJECT_DIR$/python/python-sdk/backend/intellij.python.sdk.backend.iml" />
       <module fileurl="file://$PROJECT_DIR$/python/python-sdk/common/intellij.python.sdk.common.iml" filepath="$PROJECT_DIR$/python/python-sdk/common/intellij.python.sdk.common.iml" />
       <module fileurl="file://$PROJECT_DIR$/python/python-sdk/frontend/intellij.python.sdk.frontend.iml" filepath="$PROJECT_DIR$/python/python-sdk/frontend/intellij.python.sdk.frontend.iml" />
+      <module fileurl="file://$PROJECT_DIR$/python/python-sdk/rpc.backend/intellij.python.sdk.rpc.backend.iml" filepath="$PROJECT_DIR$/python/python-sdk/rpc.backend/intellij.python.sdk.rpc.backend.iml" />
       <module fileurl="file://$PROJECT_DIR$/python/python-sdk/tests/intellij.python.sdk.tests.iml" filepath="$PROJECT_DIR$/python/python-sdk/tests/intellij.python.sdk.tests.iml" />
       <module fileurl="file://$PROJECT_DIR$/python/python-sdk/tests/env/intellij.python.sdk.tests.env.iml" filepath="$PROJECT_DIR$/python/python-sdk/tests/env/intellij.python.sdk.tests.env.iml" />
       <module fileurl="file://$PROJECT_DIR$/python/python-sdk-configurator/backend/intellij.python.sdkConfigurator.backend.iml" filepath="$PROJECT_DIR$/python/python-sdk-configurator/backend/intellij.python.sdkConfigurator.backend.iml" />
@@ -2676,13 +2680,13 @@
       <module fileurl="file://$PROJECT_DIR$/tools/intellij.tools.ide.starter.product.goland/intellij.tools.ide.starter.product.goland.iml" filepath="$PROJECT_DIR$/tools/intellij.tools.ide.starter.product.goland/intellij.tools.ide.starter.product.goland.iml" />
       <module fileurl="file://$PROJECT_DIR$/tools/intellij.tools.ide.starter.product.idea.community/intellij.tools.ide.starter.product.idea.community.iml" filepath="$PROJECT_DIR$/tools/intellij.tools.ide.starter.product.idea.community/intellij.tools.ide.starter.product.idea.community.iml" />
       <module fileurl="file://$PROJECT_DIR$/tools/intellij.tools.ide.starter.product.idea.ultimate/intellij.tools.ide.starter.product.idea.ultimate.iml" filepath="$PROJECT_DIR$/tools/intellij.tools.ide.starter.product.idea.ultimate/intellij.tools.ide.starter.product.idea.ultimate.iml" />
-      <module fileurl="file://$PROJECT_DIR$/tools/intellij.tools.ide.starter.product.jetbrains.light/intellij.tools.ide.starter.product.jetbrains.light.iml" filepath="$PROJECT_DIR$/tools/intellij.tools.ide.starter.product.jetbrains.light/intellij.tools.ide.starter.product.jetbrains.light.iml" />
       <module fileurl="file://$PROJECT_DIR$/tools/intellij.tools.ide.starter.product.phpstorm/intellij.tools.ide.starter.product.phpstorm.iml" filepath="$PROJECT_DIR$/tools/intellij.tools.ide.starter.product.phpstorm/intellij.tools.ide.starter.product.phpstorm.iml" />
       <module fileurl="file://$PROJECT_DIR$/tools/intellij.tools.ide.starter.product.pycharm/intellij.tools.ide.starter.product.pycharm.iml" filepath="$PROJECT_DIR$/tools/intellij.tools.ide.starter.product.pycharm/intellij.tools.ide.starter.product.pycharm.iml" />
       <module fileurl="file://$PROJECT_DIR$/tools/intellij.tools.ide.starter.product.pycharm.community/intellij.tools.ide.starter.product.pycharm.community.iml" filepath="$PROJECT_DIR$/tools/intellij.tools.ide.starter.product.pycharm.community/intellij.tools.ide.starter.product.pycharm.community.iml" />
       <module fileurl="file://$PROJECT_DIR$/tools/intellij.tools.ide.starter.product.rider/intellij.tools.ide.starter.product.rider.iml" filepath="$PROJECT_DIR$/tools/intellij.tools.ide.starter.product.rider/intellij.tools.ide.starter.product.rider.iml" />
       <module fileurl="file://$PROJECT_DIR$/tools/intellij.tools.ide.starter.product.rubymine/intellij.tools.ide.starter.product.rubymine.iml" filepath="$PROJECT_DIR$/tools/intellij.tools.ide.starter.product.rubymine/intellij.tools.ide.starter.product.rubymine.iml" />
       <module fileurl="file://$PROJECT_DIR$/tools/intellij.tools.ide.starter.product.rustrover/intellij.tools.ide.starter.product.rustrover.iml" filepath="$PROJECT_DIR$/tools/intellij.tools.ide.starter.product.rustrover/intellij.tools.ide.starter.product.rustrover.iml" />
+      <module fileurl="file://$PROJECT_DIR$/tools/intellij.tools.ide.starter.product.unified.ide/intellij.tools.ide.starter.product.unified.ide.iml" filepath="$PROJECT_DIR$/tools/intellij.tools.ide.starter.product.unified.ide/intellij.tools.ide.starter.product.unified.ide.iml" />
       <module fileurl="file://$PROJECT_DIR$/tools/intellij.tools.ide.starter.product.webstorm/intellij.tools.ide.starter.product.webstorm.iml" filepath="$PROJECT_DIR$/tools/intellij.tools.ide.starter.product.webstorm/intellij.tools.ide.starter.product.webstorm.iml" />
       <module fileurl="file://$PROJECT_DIR$/tools/intellij.tools.ide.starter/testSrc/testFramework/intellij.tools.ide.starter.testFramework.iml" filepath="$PROJECT_DIR$/tools/intellij.tools.ide.starter/testSrc/testFramework/intellij.tools.ide.starter.testFramework.iml" />
       <module fileurl="file://$PROJECT_DIR$/tools/intellij.tools.ide.starter/testSrc/intellij.tools.ide.starter.tests.iml" filepath="$PROJECT_DIR$/tools/intellij.tools.ide.starter/testSrc/intellij.tools.ide.starter.tests.iml" />
@@ -2782,6 +2786,7 @@
       <module fileurl="file://$PROJECT_DIR$/plugins/yaml/backend/intellij.yaml.backend.tests.iml" filepath="$PROJECT_DIR$/plugins/yaml/backend/intellij.yaml.backend.tests.iml" />
       <module fileurl="file://$PROJECT_DIR$/plugins/yaml/backend/tests/exploratory/intellij.yaml.backend.tests.exploratory.iml" filepath="$PROJECT_DIR$/plugins/yaml/backend/tests/exploratory/intellij.yaml.backend.tests.exploratory.iml" />
       <module fileurl="file://$PROJECT_DIR$/plugins/yaml/plugin/intellij.yaml.plugin.iml" filepath="$PROJECT_DIR$/plugins/yaml/plugin/intellij.yaml.plugin.iml" />
+      <module fileurl="file://$PROJECT_DIR$/plugins/yaml/schema/intellij.yaml.schema.iml" filepath="$PROJECT_DIR$/plugins/yaml/schema/intellij.yaml.schema.iml" />
       <module fileurl="file://$PROJECT_DIR$/plugins/yaml/spellchecker/intellij.yaml.spellchecker.iml" filepath="$PROJECT_DIR$/plugins/yaml/spellchecker/intellij.yaml.spellchecker.iml" />
       <module fileurl="file://$PROJECT_DIR$/plugins/yaml/syntax/intellij.yaml.syntax.iml" filepath="$PROJECT_DIR$/plugins/yaml/syntax/intellij.yaml.syntax.iml" />
       <module fileurl="file://$PROJECT_DIR$/plugins/yaml/intellij.yaml.tests.iml" filepath="$PROJECT_DIR$/plugins/yaml/intellij.yaml.tests.iml" />

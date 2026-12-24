@@ -1,8 +1,8 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 package com.intellij.python.pytools.common
 
+import com.intellij.openapi.components.serviceOrNull
 import com.intellij.platform.project.ProjectId
-import com.intellij.platform.rpc.RemoteApiProviderService
 import fleet.rpc.RemoteApi
 import fleet.rpc.Rpc
 import fleet.rpc.remoteApiDescriptor
@@ -67,8 +67,14 @@ data class PyToolSetPathRequest(val tool: PyToolRequest, val path: String?)
 
 @Serializable
 sealed interface PyToolValidationDto {
-  @Serializable data class Valid(val version: String?) : PyToolValidationDto
-  @Serializable data class Invalid(val message: String) : PyToolValidationDto
+  /**
+   * The checked path as the machine of the project writes it, such as `C:\tools\uv.exe` on Windows and `/home/me/uv` in
+   * WSL. The file chooser gives `C:/tools/uv.exe` there, so the settings show and store this form instead.
+   */
+  val path: String
+
+  @Serializable data class Valid(val version: String?, override val path: String) : PyToolValidationDto
+  @Serializable data class Invalid(val message: String, override val path: String) : PyToolValidationDto
 }
 
 @Serializable
@@ -140,6 +146,6 @@ interface PyToolApi : RemoteApi<Unit> {
   suspend fun logEvent(request: PyToolLogEventRequest)
 
   companion object {
-    suspend fun getInstance(): PyToolApi = RemoteApiProviderService.resolve(remoteApiDescriptor<PyToolApi>())
+    suspend fun getInstance(): PyToolApi = resolveBackendApi(remoteApiDescriptor<PyToolApi>()) { serviceOrNull<PyToolApi>() }
   }
 }

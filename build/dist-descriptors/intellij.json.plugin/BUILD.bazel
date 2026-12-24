@@ -26,12 +26,14 @@ dist_plugin_descriptor(
             "intellij.json.networknt.wrapper",
             "intellij.json.backend.regexp",
             "intellij.json.structureView",
+            "intellij.json.schema",
         ],
     },
     module_descriptors = [
         "@community//json/backend/regexp:resources/intellij.json.backend.regexp.xml",
         "@community//json/backend:resources/intellij.json.backend.xml",
         "@community//json/networknt.wrapper:resources/intellij.json.networknt.wrapper.xml",
+        "@community//json/schema:resources/intellij.json.schema.xml",
         "@community//json/spellchecker:resources/intellij.json.spellchecker.xml",
         "@community//json/structureView:resources/intellij.json.structureView.xml",
         "@community//json/syntax:resources/intellij.json.syntax.xml",
@@ -47,13 +49,14 @@ dist_plugin_descriptor(
 dev_plugin(
     name = "intellij.json.plugin_dev_plugin",
     content_module_jars = [
-        "//json/backend/regexp:regexp_content_module_jar",
-        "//json/backend:backend_content_module_jar",
-        "//json/networknt.wrapper:networknt.wrapper_content_module_jar",
-        "//json/spellchecker:spellchecker_content_module_jar",
-        "//json/structureView:structureView_content_module_jar",
-        "//json/syntax:syntax_content_module_jar",
-        "//json:json_content_module_jar",
+        "//json",
+        "//json/backend",
+        "//json/backend/regexp",
+        "//json/networknt.wrapper",
+        "//json/schema",
+        "//json/spellchecker",
+        "//json/structureView",
+        "//json/syntax",
     ],
     descriptor = "//build/dist-descriptors/intellij.json.plugin:intellij.json.plugin_dev_descriptor",
     jars = {
@@ -69,10 +72,6 @@ dev_plugin(
             "intellij.json.plugin",
         ],
     },
-    libraries = [
-        "@lib//:libraries-joni-joni",
-        "@lib//:libraries-json_schema_validator-json-schema-validator-jetbrains",
-    ],
     main_module = "intellij.json.plugin",
     module_jar_paths = {
         "intellij.json": "lib/intellij.json.jar",

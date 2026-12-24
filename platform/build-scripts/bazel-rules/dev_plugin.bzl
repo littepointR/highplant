@@ -1,31 +1,32 @@
-"""Packs one simple plugin of the distribution directly, with no plan file and no Kotlin preparation.
+"""Packs one plugin of the distribution directly, with no plan file and no Kotlin preparation.
 
-A simple plugin is a plugin whose every asset is a jar or a plain copy. Each jar merges module outputs, library jars and,
-for the jar of the main module, the patched descriptor. A plain copy places one file, every file of a source tree, or
-every file of one directory artifact at a destination as it is. The plugin's own `BUILD.bazel` states the jars on
-`dist_plugin(jars = ...)` and the copies on `dist_plugin(files = ...)`. This file packs the jars with the same
-packer `content_module_jar` uses, and it names the copied files to the collector, which hashes them; the composer copies
-their bytes once, into the distribution. The collector walks a directory artifact when it runs, because analysis cannot
-list its files. A plugin with any other asset keeps the plan driven chain of `dev_plugin_remainder.bzl`.
+Each jar merges module outputs, library jars, extra files, and, for the jar of the main module, the patched descriptor.
+A plain copy places one file, every file of a source tree, or every file of one directory artifact at a destination.
+An archive tree extracts files from an archive into a directory artifact with metadata. The plugin's `BUILD.bazel` states
+the jars on `dist_plugin(jars = ...)` and the copies on `dist_plugin(files = ...)`, `source_trees`, or `archive_trees`.
+This file packs the jars with the same packer `content_module_jar` uses, and it names the copied files and metadata trees
+to the collector, which hashes them; the composer copies their bytes once, into the distribution.
 
 Two rules, because of the stamp class. The consumer reaches `_dev_plugin` in the configuration of its stamp class, so
 the descriptor it packs is stamped for that class. Only a jar that merges the main module holds the descriptor. The module
 jars, the other packed jars and the copied files are the same files for every class, so `_dev_plugin_inputs` resets both
-flags, packs every jar without the main module, and hands them over through a provider. That is the reset
-`dev_plugin_remainder.bzl` applies to its compiled inputs.
+flags, packs every jar without the main module, and hands them over through a provider.
 
-The component is platform-neutral. The collector writes a manifest with no os and no arch, so one component serves every
-target platform of the product.
+A plugin without `target_platform` is platform-neutral: the collector writes a manifest with no os and no arch, so one
+component serves every target platform of the product. A plugin with `target_platform` produces a platform-specific
+component; `dev_plugin_platforms` declares the per-platform components and a `select()` alias over them.
 """
 
 load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 load("@rules_java//java:defs.bzl", "JavaInfo")
 load("@rules_jvm//:jvm.bzl", _jvm_platform_transition = "jvm_platform_transition")
 load("@rules_kotlin//kotlin/internal:defs.bzl", _KtJvmInfo = "KtJvmInfo")
-load(":content_module_jar.bzl", "ContentModuleJarInfo", "declare_spans", "library_entries", "merge_order_jars", "module_output_jar", "pack_jar")
+load("//build:host_platforms.bzl", "HOST_PLATFORMS")
+load(":content_module_jar.bzl", "ContentModuleJarInfo", "content_module_jar_aspect", "declare_spans", "library_entries", "merge_order_jars", "module_output_jar", "pack_jar")
 load(":dev_plugin_source_tree.bzl", "source_tree_entries", "source_tree_prefix")
 load(":dist_content.bzl", "DistContentInfo")
 load(":dist_plugin_descriptor.bzl", "DIST_STAMP_CLASS_ATTRS", "DIST_STAMP_CLASS_FLAG_ATTR", "DistPluginDescriptorInfo", "dist_check_stamp_class", "dist_mode_refusals", "dist_neutral_product_transition", "dist_stamp_class_transition")
+load(":dist_tool_info.bzl", "dist_tool_inputs")
 load(":intellij_dist.bzl", "DistPlacementInfo", "IntellijDevComponentInfo")
 load(":java_glob.bzl", "executable_destinations")
 load(":native_files_signing.bzl", "NATIVE_FILES_SIGNING_ATTRS", "library_overlay_aspect", "library_overlays", "native_files_signing_for", "sign_library_jar")
@@ -85,7 +86,7 @@ def _resolved_jar_inputs(tokens, module_jars, libraries):
     return struct(module_jars = jars, module_names = names, library_entries = entries)
 
 def _pack_plugin_jar(ctx, stem, destination, resolved, overlays, descriptor = None, descriptor_module = None):
-    """Packs one jar of a simple plugin at `<stem>/<destination>`, its metadata at `<stem>.metadata/<destination>.json`.
+    """Packs one jar of a plugin at `<stem>/<destination>`, its metadata at `<stem>.metadata/<destination>.json`.
 
     Both rules of this file declare their jars under the stem of the component, so a jar keeps its path whichever rule
     packs it. `overlays` maps the path of a library jar to the overlay of its signed native entries.
@@ -176,7 +177,14 @@ def _dev_plugin_inputs_impl(ctx):
             fail("%s packs no jar" % target.label, attr = "content_module_jars")
         if info.module_name in content_jars:
             fail("content module '%s' is packed twice" % info.module_name, attr = "content_module_jars")
-        content_jars[info.module_name] = struct(jar = jar, metadata = metadata, member_modules = info.member_modules, library_jars = info.library_jars)
+        content_jars[info.module_name] = struct(
+            jar = jar,
+            metadata = metadata,
+            member_modules = info.member_modules,
+            library_jars = info.library_jars,
+            native_lib_dir = info.native_lib_dir,
+            native_trees = info.native_trees,
+        )
         content_module_jars.extend(info.member_jars)
         content_library_jars.extend(info.library_jars)
         facts.append(info.runtime_facts)
@@ -192,15 +200,21 @@ def _dev_plugin_inputs_impl(ctx):
                     fail("%s produces directory %s, and a copy takes regular files only, or one directory alone" % (target.label, file.path), attr = "file_targets")
         files[token] = tuple(listed)
 
-    # Every jar without the main module packs here, once for every stamp class. A jar whose every module a mode refuses
-    # is declared too, and no action runs for it unless a component places it.
+    # Every jar without the main module packs here, once for every stamp class.
+    # A jar whose every module a mode refuses is declared too, and no action runs for it unless a component places it.
     packed_jars = {}
     for destination, tokens in ctx.attr.jars.items():
         if ctx.attr.main_module in tokens or not destination.endswith(".jar"):
             continue
         resolved = _resolved_jar_inputs(tokens, module_jars, libraries)
         if resolved != None:
-            packed_jars[destination] = _pack_plugin_jar(ctx, ctx.attr.output_stem, destination, resolved, overlays)
+            packed_jars[destination] = _pack_plugin_jar(
+                ctx,
+                ctx.attr.output_stem,
+                destination,
+                resolved,
+                overlays,
+            )
 
     return [
         DefaultInfo(files = depset()),
@@ -243,8 +257,9 @@ the component.""",
             aspects = [library_overlay_aspect],
         ),
         "content_module_jars": attr.label_list(
-            doc = "The `content_module_jar` targets of the content modules no `jars` entry merges.",
+            doc = "The `content_module_jar` or module targets of the content modules no `jars` entry merges.",
             providers = [ContentModuleJarInfo],
+            aspects = [content_module_jar_aspect],
         ),
         "file_targets": attr.label_keyed_string_dict(
             doc = "Every source file or filegroup `files` copies, valued by the token `files` names it with.",
@@ -286,20 +301,21 @@ def _dev_plugin_descriptor_jars_impl(ctx):
         if ctx.attr.main_module not in tokens or not destination.endswith(".jar"):
             continue
         resolved = _resolved_jar_inputs(tokens, inputs.module_jars, inputs.libraries)
-        if resolved != None:
-            packed_jars[destination] = _pack_plugin_jar(
-                ctx,
-                ctx.attr.output_stem,
-                destination,
-                resolved,
-                inputs.library_overlays,
-                descriptor = descriptor_info.descriptor,
-                descriptor_module = ctx.attr.main_module,
-            )
+        if resolved == None:
+            continue
+        packed_jars[destination] = _pack_plugin_jar(
+            ctx,
+            ctx.attr.output_stem,
+            destination,
+            resolved,
+            inputs.library_overlays,
+            descriptor = descriptor_info.descriptor,
+            descriptor_module = ctx.attr.main_module,
+        )
     return [DefaultInfo(files = depset()), DevPluginDescriptorJarsInfo(packed_jars = packed_jars)]
 
 _dev_plugin_descriptor_jars = rule(
-    doc = """The jars of one simple plugin that hold the descriptor, packed in the stamp class of the descriptor leaf.
+    doc = """The jars of one plugin that hold the descriptor, packed in the stamp class of the descriptor leaf.
 
 The incoming transition keeps only what changes the bytes of the descriptor. A leaf that embeds every content module
 reads no mode, so its jar packs once for a monolith and a frontend product. A jar that names an undeclared token is left
@@ -391,13 +407,20 @@ _STATED_IN_JARS = "stated in `jars`"
 _REUSED = "reused from a content module jar"
 _COPIED = "copied by `files`"
 
-def _copies(ctx, inputs, destinations):
-    """The copied files as `struct(destination, file, tree)`, sorted by destination.
+def _copies(ctx, inputs, extra_files, destinations):
+    """The copied files as `struct(destination, file, tree, mode)`, plus `empty_dirs`, sorted by destination.
 
     A destination in `file_prefixes` is a directory copy: every file of the label below the prefix lands at
     `<destination>/<entry>`. A destination in `tree_files` copies the one directory artifact of its label, and the
     collector walks it. Any other destination copies the one file its label produces.
+    `source_trees` lists JSON-encoded `{destination, target, prefix, optional, mode}` specs, allowing multiple source
+    trees per destination and optional empty directories.
     """
+    for destination, mode in ctx.attr.file_modes.items():
+        if destination not in ctx.attr.files:
+            fail("file_modes names '%s', which `files` does not copy" % destination, attr = "file_modes")
+        if mode not in ("0644", "0755"):
+            fail("file_modes['%s'] must be '0644' or '0755', got '%s'" % (destination, mode), attr = "file_modes")
     for destination in ctx.attr.file_prefixes:
         if destination not in ctx.attr.files:
             fail("file_prefixes names '%s', which `files` does not copy" % destination, attr = "file_prefixes")
@@ -414,16 +437,20 @@ def _copies(ctx, inputs, destinations):
         _claim_copied_directory(destinations, destination, "tree_files")
 
     copies = []
+    empty_dirs = []
     for destination in sorted(ctx.attr.files):
         token = ctx.attr.files[destination]
-        sources = inputs.files.get(token)
+        sources = extra_files.get(token)
+        if sources == None:
+            sources = inputs.files.get(token)
         if sources == None:
             fail("'%s' names %s, which `file_targets` does not declare" % (destination, token), attr = "files")
         directory = len(sources) == 1 and sources[0].is_directory
+        mode = ctx.attr.file_modes.get(destination)
         if destination in ctx.attr.tree_files:
             if not directory:
                 fail("tree_files names '%s', and %s produces no single directory" % (destination, token), attr = "tree_files")
-            copies.append(struct(destination = destination, file = sources[0], tree = True))
+            copies.append(struct(destination = destination, file = sources[0], tree = True, mode = mode))
             continue
         if directory:
             fail("'%s' copies directory %s of %s; state the destination in `tree_files`" % (destination, sources[0].path, token), attr = "files")
@@ -433,14 +460,137 @@ def _copies(ctx, inputs, destinations):
             if len(sources) != 1:
                 fail("'%s' copies one file, and %s produces %d files; state a directory copy in `file_prefixes`" % (destination, token, len(sources)), attr = "files")
             _claim_destination(destinations, destination, _COPIED, "files")
-            copies.append(struct(destination = destination, file = sources[0], tree = False))
+            copies.append(struct(destination = destination, file = sources[0], tree = False, mode = mode))
             continue
         entries = source_tree_entries(sources, source_tree_prefix(prefix, destination), destination, token)
         for entry in sorted(entries):
             path = destination + "/" + entry
             _claim_destination(destinations, path, _COPIED, "files", directory = destination)
-            copies.append(struct(destination = path, file = entries[entry], tree = False))
-    return copies
+            copies.append(struct(destination = path, file = entries[entry], tree = False, mode = mode))
+
+    for raw in ctx.attr.source_trees:
+        st = json.decode(raw)
+        destination = st.get("destination", "")
+        token = st["target"]
+        prefix = st.get("prefix", "")
+        optional = st.get("optional", False)
+        mode = st.get("mode")
+        if mode != None and mode not in ("0644", "0755"):
+            fail("source_trees '%s' mode must be '0644' or '0755', got '%s'" % (destination, mode), attr = "source_trees")
+        if destination:
+            _check_destination(destination, attr = "source_trees", jar = False)
+        sources = extra_files.get(token)
+        if sources == None:
+            sources = inputs.files.get(token)
+        if sources == None:
+            fail("source_trees '%s' names %s, which is not declared" % (destination, token), attr = "source_trees")
+        entries = source_tree_entries(sources, source_tree_prefix(prefix, destination or "."), destination or ".", token, optional = optional)
+        if not entries and optional:
+            if destination and destination not in empty_dirs:
+                empty_dirs.append(destination)
+            continue
+        for entry in sorted(entries):
+            path = (destination + "/" + entry) if destination else entry
+            _claim_destination(destinations, path, _COPIED, "source_trees")
+            copies.append(struct(destination = path, file = entries[entry], tree = False, mode = mode))
+
+    return struct(copies = copies, empty_dirs = empty_dirs)
+
+def _extract_archive_trees(ctx, inputs, extra_files):
+    """Declares one `ExtractPluginArchiveTree` action per `archive_trees` entry."""
+    metadata_trees = []
+    tree_dirs = []
+    tree_metas = []
+    spans = []
+    for idx, raw in enumerate(ctx.attr.archive_trees):
+        at = json.decode(raw)
+        destination = at.get("destination", "")
+        if destination:
+            _check_destination(destination, attr = "archive_trees", jar = False)
+        resolved_items = []
+        action_inputs = []
+        for item in at["items"]:
+            token = item["target"]
+            archive_file = None
+            sources = extra_files.get(token)
+            if sources == None:
+                sources = inputs.files.get(token)
+            if sources != None:
+                if len(sources) != 1 or sources[0].is_directory:
+                    fail("archive_trees '%s': %s must produce one archive file" % (destination, token), attr = "archive_trees")
+                archive_file = sources[0]
+            elif token in inputs.libraries:
+                lib_jars = inputs.libraries[token].jars
+                if len(lib_jars) != 1:
+                    fail("archive_trees '%s': library %s must have one jar, got %d" % (destination, token, len(lib_jars)), attr = "archive_trees")
+                archive_file = lib_jars[0]
+            else:
+                fail("archive_trees '%s' names %s, which is not declared" % (destination, token), attr = "archive_trees")
+            action_inputs.append(archive_file)
+            resolved_item = {"archive": archive_file.path}
+            if item.get("destination"):
+                resolved_item["destination"] = item["destination"]
+            if item.get("mode"):
+                resolved_item["mode"] = item["mode"]
+            if item.get("stripComponents"):
+                resolved_item["stripComponents"] = item["stripComponents"]
+            if item.get("includes"):
+                resolved_item["includes"] = item["includes"]
+            if item.get("executables"):
+                resolved_item["executables"] = item["executables"]
+            if item.get("mappings"):
+                resolved_item["mappings"] = item["mappings"]
+            overlay = inputs.library_overlays.get(archive_file.path)
+            if overlay != None:
+                resolved_item["overlay"] = overlay.path
+                action_inputs.append(overlay)
+            resolved_items.append(resolved_item)
+
+        at_spec = ctx.actions.declare_file(ctx.label.name + ".archive_tree_%d.spec.json" % idx)
+        tree_dir = ctx.actions.declare_directory(ctx.label.name + ".archive_tree_%d/tree" % idx)
+        tree_meta = ctx.actions.declare_file(ctx.label.name + ".archive_tree_%d.metadata.json" % idx)
+        ctx.actions.write(at_spec, json.encode({"items": resolved_items}) + "\n")
+        args = ctx.actions.args()
+        args.add(at_spec, format = "--spec=%s")
+        args.add_all([tree_dir], format_each = "--output-dir=%s", expand_directories = False)
+        args.add(tree_meta, format = "--metadata-file=%s")
+        outputs = [tree_dir, tree_meta]
+        if ctx.attr._trace_spans[BuildSettingInfo].value:
+            trace = ctx.actions.declare_file(ctx.label.name + ".archive_tree_%d.spans.json" % idx)
+            spans.append(trace)
+            outputs.append(trace)
+            args.add(trace, format = "--trace-file=%s")
+        ctx.actions.run(
+            mnemonic = "ExtractPluginArchiveTree",
+            executable = ctx.executable._archive_tree,
+            tools = dist_tool_inputs(ctx.attr._archive_tree),
+            inputs = depset([at_spec] + action_inputs),
+            outputs = outputs,
+            arguments = [args],
+            progress_message = "Extracting archive tree %s of %%{label}" % (destination or "."),
+        )
+        metadata_trees.append(struct(
+            destination = destination,
+            tree = tree_dir,
+            metadata = tree_meta,
+            root = "tree",
+            skip_if_empty = False,
+        ))
+        tree_dirs.append(tree_dir)
+        tree_metas.append(tree_meta)
+    return struct(metadata_trees = metadata_trees, tree_dirs = tree_dirs, tree_metas = tree_metas, spans = spans)
+
+def _library_dependents(facts):
+    """The names of the plugin modules that depend on each library, by the label of the library container.
+
+    A library that the plugin names by the label of a jar file has no entry, because a module depends on the container.
+    """
+    result = {}
+    for module, entry in facts.modules.items():
+        for dependency in entry.get("dependencies", []):
+            if "library" in dependency:
+                result.setdefault(dependency["library"], []).append(module)
+    return result
 
 def _dev_plugin_impl(ctx):
     inputs = ctx.attr.inputs[DevPluginInputsInfo]
@@ -466,13 +616,21 @@ def _dev_plugin_impl(ctx):
     # The run time excludes the content modules of the product's mode, and the distribution places no jar of them: a jar
     # whose every module is refused is not packed, and a reused jar of a refused module is not placed. A jar that merges
     # a refused module with a kept one is packed whole, with the same bytes for every product, and the run time fences
-    # the refused packages.
+    # the refused packages. A jar that merges only libraries follows the modules that depend on them, see
+    # `_library_dependents`. A jar with a library that no module depends on is packed for every mode.
     refused = {name: True for name in dist_mode_refusals(ctx, descriptor_info)}
+    library_dependents = _library_dependents(inputs.runtime_facts) if refused else {}
     for destination, tokens in ctx.attr.jars.items():
         _check_destination(destination)
         if not tokens:
             fail("'%s' merges nothing" % destination, attr = "jars")
-        if refused and all([is_library_token(token) or token in refused for token in tokens]):
+        modules = [token for token in tokens if not is_library_token(token)]
+        if refused and not modules:
+            for token in tokens:
+                # A token without a dependent stands for itself. It is not refused, so the jar stays.
+                library = inputs.libraries.get(token)
+                modules.extend(library_dependents.get(library.label, [token]) if library else [token])
+        if modules and all([module in refused for module in modules]):
             continue
         _claim_destination(destinations, destination, _STATED_IN_JARS, "jars")
 
@@ -501,8 +659,8 @@ def _dev_plugin_impl(ctx):
                 module_names.append(token)
                 module_jars.append(jar)
 
-        # Only a jar of the main module holds the descriptor, so only that jar packs in the stamp class of the leaf. The
-        # inputs target packed every other jar in the neutral configuration.
+        # Only a jar of the main module packs in the stamp class of the leaf.
+        # The inputs target packed every other jar in the neutral configuration.
         if main_module in module_names:
             jar = ctx.attr.descriptor_jars[DevPluginDescriptorJarsInfo].packed_jars[destination]
         else:
@@ -519,8 +677,12 @@ def _dev_plugin_impl(ctx):
     for name in ctx.attr.module_jar_paths:
         if name not in inputs.content_jars:
             fail("module_jar_paths names '%s', which `content_module_jars` does not pack" % name, attr = "module_jar_paths")
+    for name in ctx.attr.native_tree_paths:
+        if name not in inputs.content_jars:
+            fail("native_tree_paths names '%s', which `content_module_jars` does not pack" % name, attr = "native_tree_paths")
+    metadata_trees = []
     for name in inputs.content_jars:
-        if name in module_owner or name in refused:
+        if (name in module_owner and name not in ctx.attr.module_jar_paths) or name in refused:
             continue
         destination = ctx.attr.module_jar_paths.get(name, "lib/modules/%s.jar" % name)
         _check_destination(destination)
@@ -533,6 +695,21 @@ def _dev_plugin_impl(ctx):
                        [{"library": entry.label, "jars": [jar.path for jar in entry.jars]} for entry in content.library_jars],
             "reused": True,
         })
+        if name in ctx.attr.native_tree_paths:
+            if not ctx.attr.target_platform:
+                fail("native_tree_paths requires target_platform", attr = "native_tree_paths")
+            native = content.native_trees.get(ctx.attr.target_platform)
+            if native == None:
+                fail("content module '%s' has no native tree for platform '%s'" % (name, ctx.attr.target_platform), attr = "native_tree_paths")
+            native_dest = ctx.attr.native_tree_paths[name]
+            _check_destination(native_dest, attr = "native_tree_paths", jar = False)
+            metadata_trees.append(struct(
+                destination = native_dest,
+                tree = native.tree,
+                metadata = native.metadata,
+                root = "native",
+                skip_if_empty = True,
+            ))
 
     # The collector reads the jars in spec order and writes the classpath record in that order. `classpath_jars` states
     # the order when the plan's order is not the default one. The layout part takes the same order, so a reused jar with
@@ -546,8 +723,15 @@ def _dev_plugin_impl(ctx):
         layout_by_destination = {entry["destination"]: entry for entry in layout_jars}
         layout_jars = [layout_by_destination[destination] for destination in classpath_jars]
 
-    copies = _copies(ctx, inputs, destinations)
+    extra_files = {token: tuple(target[DefaultInfo].files.to_list()) for target, token in ctx.attr.extra_file_targets.items()}
+    copy_result = _copies(ctx, inputs, extra_files, destinations)
+    copies = copy_result.copies
+    empty_dirs = copy_result.empty_dirs
     copied_files = [copy.file for copy in copies]
+
+    extracted = _extract_archive_trees(ctx, inputs, extra_files)
+    metadata_trees = metadata_trees + extracted.metadata_trees
+    spans.extend(extracted.spans)
 
     classpath_descriptor = descriptor_info.classpath_descriptor
     spec = ctx.actions.declare_file(ctx.label.name + ".packed.json")
@@ -561,13 +745,30 @@ def _dev_plugin_impl(ctx):
         ],
     }
 
-    # Absent, and not empty, for a plugin without a copy: the spec of every jar-only plugin stays byte-identical. A copy
-    # states no mode, because the collector applies `executables` to every file of the component.
+    # Absent, and not empty, for a plugin without a copy: the spec of every jar-only plugin stays byte-identical.
     if copies:
-        spec_content["files"] = [
-            {"destination": copy.destination, "source": copy.file.path, "tree": True} if copy.tree else {"destination": copy.destination, "source": copy.file.path}
-            for copy in copies
+        spec_files = []
+        for copy in copies:
+            entry = {"destination": copy.destination, "source": copy.file.path}
+            if copy.tree:
+                entry["tree"] = True
+            if copy.mode:
+                entry["mode"] = copy.mode
+            spec_files.append(entry)
+        spec_content["files"] = spec_files
+    if metadata_trees:
+        spec_content["metadataTrees"] = [
+            {
+                "destination": tree.destination,
+                "source": tree.tree.path,
+                "metadata": tree.metadata.path,
+                "root": tree.root,
+                "skipIfEmpty": tree.skip_if_empty,
+            }
+            for tree in metadata_trees
         ]
+    if empty_dirs:
+        spec_content["emptyDirs"] = empty_dirs
     if ctx.attr.executables:
         spec_content["executables"] = ctx.attr.executables
     ctx.actions.write(spec, json.encode(spec_content) + "\n")
@@ -580,16 +781,26 @@ def _dev_plugin_impl(ctx):
     arguments.add(manifest, format = "--component-manifest=%s")
     arguments.add(classpath, format = "--plugin-classpath-part=%s")
     arguments.add(main_module, format = "--kind=%s")
-    arguments.add("--platform-neutral")
+    if ctx.attr.target_platform:
+        arguments.add(ctx.attr.target_platform, format = "--platform=%s")
+    else:
+        arguments.add("--platform-neutral")
     if ctx.attr._trace_spans[BuildSettingInfo].value:
         trace = ctx.actions.declare_file(ctx.label.name + ".component.spans.json")
         spans.append(trace)
         outputs.append(trace)
         arguments.add(trace, format = "--trace-file=%s")
+    collector_inputs = (
+        [spec, classpath_descriptor] +
+        [entry.jar for entry in packed] +
+        [entry.metadata for entry in packed] +
+        copied_files +
+        [tree.metadata for tree in metadata_trees]
+    )
     ctx.actions.run(
         mnemonic = "CollectDevPluginComponent",
         executable = ctx.executable._collector,
-        inputs = depset([spec, classpath_descriptor] + [entry.jar for entry in packed] + [entry.metadata for entry in packed] + copied_files),
+        inputs = depset(collector_inputs),
         outputs = outputs,
         arguments = [arguments],
         execution_requirements = {"block-network": "1", "no-remote-cache": "1", "no-remote-exec": "1"},
@@ -607,12 +818,25 @@ def _dev_plugin_impl(ctx):
         "jars": layout_jars,
     }) + "\n")
 
-    payload = depset([entry.jar for entry in packed] + copied_files)
+    payload = depset([entry.jar for entry in packed] + copied_files + [tree.tree for tree in metadata_trees])
     placed_files = {plugin_directory + "/" + entry.destination: entry.jar for entry in packed}
     placed_trees = {}
+    explicit_executables = []
     for copy in copies:
-        (placed_trees if copy.tree else placed_files)[plugin_directory + "/" + copy.destination] = copy.file
+        dest_path = plugin_directory + "/" + copy.destination
+        if copy.tree and dest_path in placed_trees:
+            fail("duplicate tree placement destination '%s'" % dest_path)
+        (placed_trees if copy.tree else placed_files)[dest_path] = copy.file
+        if copy.mode == "0755" and not copy.tree:
+            explicit_executables.append(dest_path)
+    for tree in metadata_trees:
+        dest_path = (plugin_directory + "/" + tree.destination) if tree.destination else plugin_directory
+        if dest_path in placed_trees:
+            fail("duplicate tree placement destination '%s'" % dest_path)
+        placed_trees[dest_path] = tree.tree
     executables = executable_destinations(ctx.attr.executables, "%s: executables" % ctx.label, plugin_directory, placed_files)
+    if explicit_executables:
+        executables = sorted({path: True for path in executables + explicit_executables}.keys())
     placement = DistPlacementInfo(files = placed_files, trees = placed_trees, executables = executables)
     return [
         DefaultInfo(files = depset([manifest, classpath]), runfiles = ctx.runfiles(transitive_files = payload)),
@@ -690,6 +914,20 @@ no file. The placement marks the placed files that a pattern matches.""",
 when it runs. Each directory and regular file lands at `<destination>/<relative path>`, a file with the mode 0644 and a
 directory with 0755. A link is refused.""",
         ),
+        "target_platform": attr.string(
+            doc = "Target host platform token (e.g. `linux_x64`), or empty for a platform-neutral component.",
+        ),
+        "native_tree_paths": attr.string_dict(
+            doc = "Destination relative to the plugin directory for the native tree of a reused `content_module_jar`, keyed by module name.",
+        ),
+        "file_modes": attr.string_dict(doc = "Explicit file modes (`0644` or `0755`) keyed by destination in `files`."),
+        "source_trees": attr.string_list(doc = "JSON-encoded `{destination, target, prefix, optional, mode}` source tree specs."),
+        "archive_trees": attr.string_list(doc = "JSON-encoded `{destination, items}` archive-tree extraction specs."),
+        "extra_file_targets": attr.label_keyed_string_dict(
+            allow_files = True,
+            doc = "Per-platform or conditional targets named by `files`, `source_trees`, and `archive_trees`.",
+        ),
+        "_archive_tree": attr.label(default = "//platform/build-scripts/bazel-rules:archive_tree", executable = True, cfg = "exec"),
         "_collector": attr.label(default = "//platform/build-scripts/bazel-rules:dist_collector", executable = True, cfg = "exec"),
         "_trace_spans": attr.label(default = "//platform/build-scripts/bazel-rules:trace_spans", providers = [BuildSettingInfo]),
         "descriptor_jars": attr.label(
@@ -699,6 +937,37 @@ directory with 0755. A link is refused.""",
         ),
     } | DIST_STAMP_CLASS_ATTRS | DIST_STAMP_CLASS_FLAG_ATTR,
 )
+
+def _extract_jar_libraries(jars):
+    libs = {}
+    for tokens in jars.values():
+        for token in tokens:
+            if is_library_token(token):
+                libs[token] = token
+    return libs
+
+def _resolve_libraries(jars, libraries):
+    resolved = _extract_jar_libraries(jars)
+    for library in libraries:
+        resolved[library] = library
+    return resolved
+
+def _collect_file_targets(files, source_trees, archive_trees, libraries_map):
+    targets = {}
+    if type(files) == "dict":
+        for label in files.values():
+            targets[label] = label
+    if type(source_trees) == "list":
+        for raw in source_trees:
+            target = json.decode(raw)["target"]
+            targets[target] = target
+    if type(archive_trees) == "list":
+        for raw in archive_trees:
+            for item in json.decode(raw)["items"]:
+                target = item["target"]
+                if target not in libraries_map:
+                    targets[target] = target
+    return targets
 
 def dev_plugin(
         name,
@@ -711,45 +980,26 @@ def dev_plugin(
         content_module_jars = [],
         jars = {},
         module_jar_paths = {},
+        native_tree_paths = {},
         classpath_jars = [],
         files = {},
         file_prefixes = {},
+        file_modes = {},
+        source_trees = [],
+        archive_trees = [],
+        extra_file_targets = {},
         executables = [],
         tree_files = [],
+        target_platform = "",
         embed_content_modules = True,
         tags = [],
         visibility = ["//visibility:public"],
         **kwargs):
-    """Declares one simple plugin component, its compiled inputs and its descriptor jars, all `manual`.
-
-    Args:
-        name: the component target. `<name>_inputs` holds the compiled inputs.
-        main_module: the main JPS module.
-        descriptor: the plugin's `dist_plugin_descriptor` target.
-        plugin_directory: `plugins/<directory>`.
-        modules: dict of module target to JPS module name, every module a jar merges except a test-only one.
-        test_module_jars: dict of test jar label to JPS module name, every test-only module a jar merges. The label is
-            the `_test_lib.jar` output, so the component does not become `testonly`.
-        libraries: the library container and jar file labels `jars` names, as the same strings.
-        content_module_jars: the `content_module_jar` targets of the content modules no jar merges.
-        jars: destination to source tokens, see `_dev_plugin`.
-        module_jar_paths: the destination of a reused content module jar when it is not `lib/modules/<module>.jar`.
-        classpath_jars: the classpath order of every jar, when the default order is not the plan's order. The default
-            order is the `jars` keys, then the reused content module jars in `content_module_jars` order.
-        files: destination to the label of a plain copy, see `_dev_plugin`. The label is a source file, a filegroup or
-            another target that produces regular files, or a target that produces one directory artifact.
-        file_prefixes: destination to repository-relative prefix, for every entry of `files` that copies a source tree.
-        executables: the `java.nio` globs, relative to the plugin directory, of the files with the executable bit.
-        tree_files: the destinations of `files` that copy one directory artifact.
-        embed_content_modules: the `embed_content_modules` of the descriptor. The jar of the main module then packs in
-            the class of the descriptor leaf, see `_dev_plugin_descriptor_jars`.
-        tags: extra tags. `manual` is added.
-        visibility: the component's visibility, public by default because the product's dist is in another package.
-            The inputs target is private.
-        **kwargs: `testonly` and other common attributes of the component.
-    """
+    """Declares one plugin component, its compiled inputs and its descriptor jars, all `manual`."""
     inputs = name + "_inputs"
     inputs_attrs = {"testonly": kwargs["testonly"]} if "testonly" in kwargs else {}
+    resolved_libraries = _resolve_libraries(jars, libraries)
+    file_target_map = _collect_file_targets(files, source_trees, archive_trees, resolved_libraries)
     _dev_plugin_inputs(
         name = inputs,
         jars = jars,
@@ -757,9 +1007,9 @@ def dev_plugin(
         output_stem = name,
         modules = modules,
         test_module_jars = test_module_jars,
-        libraries = {library: library for library in libraries},
+        libraries = resolved_libraries,
         content_module_jars = content_module_jars,
-        file_targets = {label: label for label in files.values()},
+        file_targets = file_target_map,
         tags = ["manual"],
         visibility = ["//visibility:private"],
         **inputs_attrs
@@ -788,11 +1038,180 @@ def dev_plugin(
         plugin_directory = plugin_directory,
         jars = jars,
         module_jar_paths = module_jar_paths,
+        native_tree_paths = native_tree_paths,
         classpath_jars = classpath_jars,
         files = files,
         file_prefixes = file_prefixes,
+        file_modes = file_modes,
+        source_trees = source_trees,
+        archive_trees = archive_trees,
+        extra_file_targets = extra_file_targets,
         executables = executables,
         tree_files = tree_files,
+        target_platform = target_platform,
         tags = tags + ["manual"],
         **kwargs
     )
+
+def dev_plugin_platforms(
+        name,
+        main_module,
+        plugin_directory,
+        descriptor = "",
+        platforms = HOST_PLATFORMS,
+        modules = {},
+        test_module_jars = {},
+        libraries = [],
+        content_module_jars = [],
+        jars = {},
+        module_jar_paths = {},
+        native_tree_paths = {},
+        classpath_jars = [],
+        files = {},
+        file_prefixes = {},
+        file_modes = {},
+        source_trees = [],
+        archive_trees = [],
+        extra_file_targets = {},
+        executables = [],
+        tree_files = [],
+        platform_descriptors = {},
+        platform_jars = {},
+        platform_libraries = {},
+        platform_files = {},
+        platform_file_prefixes = {},
+        platform_file_modes = {},
+        platform_source_trees = {},
+        platform_archive_trees = {},
+        platform_extra_file_targets = {},
+        platform_executables = {},
+        platform_tree_files = {},
+        platform_native_tree_paths = {},
+        embed_content_modules = True,
+        tags = [],
+        visibility = ["//visibility:public"],
+        **kwargs):
+    """Declares per-platform plugin components (`<name>_<platform>_component`) sharing neutral `_dev_plugin_inputs` where possible."""
+    inputs_attrs = {"testonly": kwargs["testonly"]} if "testonly" in kwargs else {}
+    shared_libraries = _resolve_libraries(jars, libraries)
+    shared_file_target_map = _collect_file_targets(files, source_trees, archive_trees, shared_libraries)
+
+    needs_shared_inputs = any([platform not in platform_jars and platform not in platform_libraries for platform in platforms])
+    shared_inputs = None
+    if needs_shared_inputs:
+        shared_inputs = name + "_inputs"
+        _dev_plugin_inputs(
+            name = shared_inputs,
+            jars = jars,
+            main_module = main_module,
+            output_stem = name,
+            modules = modules,
+            test_module_jars = test_module_jars,
+            libraries = shared_libraries,
+            content_module_jars = content_module_jars,
+            file_targets = shared_file_target_map,
+            tags = ["manual"],
+            visibility = ["//visibility:private"],
+            **inputs_attrs
+        )
+
+    shared_descriptor_jars = None
+    if not platform_descriptors and not platform_jars and not platform_libraries and "{platform}" not in descriptor:
+        shared_descriptor_jars = name + "_descriptor_jars"
+        _dev_plugin_descriptor_jars(
+            name = shared_descriptor_jars,
+            inputs = ":" + shared_inputs,
+            descriptor = descriptor,
+            jars = jars,
+            main_module = main_module,
+            output_stem = name,
+            embed_content_modules = embed_content_modules,
+            stamp_class_modes = kwargs.get("stamp_class_modes", []),
+            tags = ["manual"],
+            visibility = ["//visibility:private"],
+            **inputs_attrs
+        )
+
+    for platform in platforms:
+        plat_descriptor = platform_descriptors.get(platform, descriptor.replace("{platform}", platform))
+        if not plat_descriptor:
+            fail("dev_plugin_platforms requires descriptor or platform_descriptors for '%s'" % platform)
+        if platform in platform_jars or platform in platform_libraries:
+            p_jars = dict(jars)
+            p_jars.update(platform_jars.get(platform, {}))
+            p_libraries = _resolve_libraries(p_jars, list(libraries) + list(platform_libraries.get(platform, [])))
+            p_inputs = "%s_%s_inputs" % (name, platform)
+            _dev_plugin_inputs(
+                name = p_inputs,
+                jars = p_jars,
+                main_module = main_module,
+                output_stem = "%s_%s_component" % (name, platform),
+                modules = modules,
+                test_module_jars = test_module_jars,
+                libraries = p_libraries,
+                content_module_jars = content_module_jars,
+                file_targets = shared_file_target_map,
+                tags = ["manual"],
+                visibility = ["//visibility:private"],
+                **inputs_attrs
+            )
+        else:
+            p_jars = jars
+            p_libraries = shared_libraries
+            p_inputs = shared_inputs
+
+        if shared_descriptor_jars != None:
+            desc_jars = shared_descriptor_jars
+        else:
+            desc_jars = "%s_%s_descriptor_jars" % (name, platform)
+            _dev_plugin_descriptor_jars(
+                name = desc_jars,
+                inputs = ":" + p_inputs,
+                descriptor = plat_descriptor,
+                jars = p_jars,
+                main_module = main_module,
+                output_stem = "%s_%s_component" % (name, platform),
+                embed_content_modules = embed_content_modules,
+                stamp_class_modes = kwargs.get("stamp_class_modes", []),
+                tags = ["manual"],
+                visibility = ["//visibility:private"],
+                **inputs_attrs
+            )
+        p_files = platform_files.get(platform, files)
+        p_file_prefixes = platform_file_prefixes.get(platform, file_prefixes)
+        p_file_modes = platform_file_modes.get(platform, file_modes)
+        p_source_trees = platform_source_trees.get(platform, source_trees)
+        p_archive_trees = platform_archive_trees.get(platform, archive_trees)
+        p_extra_file_targets = platform_extra_file_targets.get(platform, extra_file_targets)
+        if type(p_extra_file_targets) == "dict":
+            derived = _collect_file_targets(p_files, p_source_trees, p_archive_trees, p_libraries)
+            merged = {k: v for k, v in derived.items() if k not in shared_file_target_map}
+            merged.update(p_extra_file_targets)
+            p_extra_file_targets = merged
+        p_executables = platform_executables.get(platform, executables)
+        p_tree_files = platform_tree_files.get(platform, tree_files)
+        p_native_tree_paths = platform_native_tree_paths.get(platform, native_tree_paths)
+        _dev_plugin(
+            name = "%s_%s_component" % (name, platform),
+            visibility = visibility,
+            inputs = ":" + p_inputs,
+            descriptor_jars = ":" + desc_jars,
+            descriptor = plat_descriptor,
+            main_module = main_module,
+            plugin_directory = plugin_directory,
+            jars = p_jars,
+            module_jar_paths = module_jar_paths,
+            native_tree_paths = p_native_tree_paths,
+            classpath_jars = classpath_jars,
+            files = p_files,
+            file_prefixes = p_file_prefixes,
+            file_modes = p_file_modes,
+            source_trees = p_source_trees,
+            archive_trees = p_archive_trees,
+            extra_file_targets = p_extra_file_targets,
+            executables = p_executables,
+            tree_files = p_tree_files,
+            target_platform = platform,
+            tags = tags + ["manual"],
+            **kwargs
+        )

@@ -7,7 +7,12 @@ import org.gradle.tooling.model.gradle.BasicGradleProject
 import org.jetbrains.kotlin.idea.gradleTooling.AndroidAwareGradleModelProvider
 import org.jetbrains.kotlin.idea.gradleTooling.IdeaMppProjectProvider
 import org.jetbrains.kotlin.idea.gradleTooling.KotlinMPPGradleModel
+import org.jetbrains.kotlin.importmodels.KotlinImportModelIds
 import org.jetbrains.kotlin.importmodels.proto.BaseModel
+import org.jetbrains.kotlin.importmodels.proto.DependenciesModel.Coverage.DEPENDENCY_COVERAGE_ALL
+import org.jetbrains.kotlin.importmodels.proto.DependenciesModel.Coverage.DEPENDENCY_COVERAGE_LOCAL
+import org.jetbrains.kotlin.importmodels.proto.DependenciesModel.Scope.DEPENDENCY_SCOPE_COMPILE
+import org.jetbrains.kotlin.importmodels.proto.DependenciesModel.Scope.DEPENDENCY_SCOPE_COMPILER_PLUGIN
 import org.jetbrains.kotlin.importmodels.proto.ProjectModel
 import org.jetbrains.plugins.gradle.tooling.MessageReporter
 import org.jetbrains.plugins.gradle.tooling.ModelBuilderContext
@@ -28,7 +33,7 @@ import org.jetbrains.kotlin.importmodels.proto.Error as ImportError
 
 /**
  * Tests per-project import selection, model requests, and the projects the legacy requests exclude with a scripted KGP.
- * All providers share a session configured with [TestJvmPlan] because the production loader registry is still empty.
+ * All providers share a session configured with [KotlinJvmImportModelsLoader] because the production loader registry is still empty.
  */
 class KotlinImportTransportSessionTest {
     private val options = KotlinImportTransportOptions(enabled = true)
@@ -38,7 +43,7 @@ class KotlinImportTransportSessionTest {
     private val appTest = ":app|jvm|test"
 
     private fun sessionWithPlan(controller: FakeKotlinModelController): KotlinImportTransportSession =
-        KotlinImportTransportSession.of(controller) { listOf(TestJvmPlan) }
+        KotlinImportTransportSession.of(controller) { listOf(KotlinJvmImportModelsLoader) }
 
     @Test
     fun `a disabled transport leaves every project to the legacy models without a request`() {
@@ -152,7 +157,7 @@ class KotlinImportTransportSessionTest {
 
         val decision = assertIs<KotlinImportTransportDecision.ImportModels>(sessionWithPlan(controller).decisionFor(app, options))
 
-        assertEquals(listOf(TestJvmPlan), decision.loaders)
+        assertEquals(listOf(KotlinJvmImportModelsLoader), decision.loaders)
         assertEquals(baseModel(), KotlinImportModelsCodec.parseModel<BaseModel>(decision.baseResult))
         assertEquals(projectModel(appMain), KotlinImportModelsCodec.parseModel<ProjectModel>(decision.projectResult))
         assertEquals(
@@ -175,70 +180,124 @@ class KotlinImportTransportSessionTest {
     }
 
     @Test
-    fun `the plan reuses the models fetched during the decision and collects the answers into the holder`() {
+    fun `the JVM plan collects the unit and its dependencies, and reuses the models fetched during the decision`() {
         val controller = FakeKotlinModelController().serveKotlinProject(app, appMain, appTest)
-        val wideMainArguments = TestJvmPlan.argumentsModel(appMain, fallback = true)
-        val wideTestArguments = TestJvmPlan.argumentsModel(appTest, fallback = true)
-        controller.answerWith(app, TestJvmPlan.unitModel(appMain), baseModel())
-        controller.answerWith(app, TestJvmPlan.unitModel(appTest), baseModel())
-        for (unit in listOf(appMain, appTest)) {
-            controller.answerWithError(app, TestJvmPlan.argumentsModel(unit, fallback = false), ImportError.Type.ERROR_TYPE_UNSUPPORTED_MODEL_PARAMS)
-            controller.answerWith(app, TestJvmPlan.argumentsModel(unit, fallback = true), baseModel())
-        }
         val session = sessionWithPlan(controller)
 
         val holder = session.load(app, assertIs(session.decisionFor(app, options)))
 
         assertEquals(
-            listOf("planUnit", "planArguments", "planUnit", "planArguments"),
-            holder.payloads.filter { it.modelId != KotlinImportModelRequest.PROJECT_INFORMATION.modelId }.map { it.modelId },
+            listOf(appMain, appTest).flatMap { unit ->
+                listOf(
+                    unitRequest(unit) to true,
+                    dependenciesRequest(unit, DEPENDENCY_SCOPE_COMPILE, DEPENDENCY_COVERAGE_ALL) to true,
+                    dependenciesRequest(unit, DEPENDENCY_SCOPE_COMPILER_PLUGIN, DEPENDENCY_COVERAGE_ALL) to false,
+                )
+            },
+            holder.payloads.map { KotlinImportModelRequest(it.modelId, it.parameters) to it.required },
         )
-        assertEquals(
-            listOf(wideMainArguments.parameters, wideTestArguments.parameters).map { it!!.contentToString() },
-            holder.payloads.filter { it.modelId == "planArguments" }.map { it.parameters.contentToString() },
-        )
-        assertEquals(
-            listOf(Triple("planExtras", false, KotlinImportModelFailure.Kind.MISSING)),
-            holder.failures.map { Triple(it.modelId, it.required, it.kind) },
-        )
+        assertEquals(emptyList(), holder.failures)
         assertEquals(1, controller.requestCount(app, KotlinImportModelRequest.PROJECT_INFORMATION), "the decision answer is reused")
         assertEquals(baseModel(), KotlinImportModelsCodec.parseModel<BaseModel>(holder.baseResult))
         assertEquals(projectModel(appMain, appTest), KotlinImportModelsCodec.parseModel<ProjectModel>(holder.projectResult))
     }
 
     @Test
+    fun `the JVM plan names the unit, the scope and the coverage in the parameters of its requests`() {
+        val unit = unitRequest(appMain)
+        val dependencies = dependenciesRequest(appMain, DEPENDENCY_SCOPE_COMPILER_PLUGIN, DEPENDENCY_COVERAGE_ALL)
+
+        assertEquals(KotlinImportModelIds.COMPILATION_UNIT, unit.modelId)
+        assertEquals(appMain, KotlinImportModelsCodec.parseCompilationUnitParameters(unit.parameters!!).compilationUnitId.value)
+        assertEquals(KotlinImportModelIds.DEPENDENCIES, dependencies.modelId)
+        val parameters = KotlinImportModelsCodec.parseDependenciesParameters(dependencies.parameters!!)
+        assertEquals(
+            Triple(appMain, DEPENDENCY_SCOPE_COMPILER_PLUGIN, DEPENDENCY_COVERAGE_ALL),
+            Triple(parameters.compilationUnitId.value, parameters.scope, parameters.coverage),
+        )
+    }
+
+    @Test
+    fun `the JVM plan asks for the ALL coverage only, even when KGP serves LOCAL`() {
+        val controller = FakeKotlinModelController().serveKotlinProject(app, appMain)
+        for (scope in listOf(DEPENDENCY_SCOPE_COMPILE, DEPENDENCY_SCOPE_COMPILER_PLUGIN)) {
+            controller.answerWith(app, dependenciesRequest(appMain, scope, DEPENDENCY_COVERAGE_LOCAL), dependenciesModel(appMain, scope, DEPENDENCY_COVERAGE_LOCAL))
+        }
+        val session = sessionWithPlan(controller)
+
+        val holder = session.load(app, assertIs(session.decisionFor(app, options)))
+
+        for (scope in listOf(DEPENDENCY_SCOPE_COMPILE, DEPENDENCY_SCOPE_COMPILER_PLUGIN)) {
+            assertEquals(0, controller.requestCount(app, dependenciesRequest(appMain, scope, DEPENDENCY_COVERAGE_LOCAL)), "$scope LOCAL")
+            assertEquals(1, controller.requestCount(app, dependenciesRequest(appMain, scope, DEPENDENCY_COVERAGE_ALL)), "$scope ALL")
+        }
+        assertEquals(emptyList(), holder.failures)
+    }
+
+    @Test
+    fun `compile dependencies KGP does not serve are a required failure`() {
+        val controller = FakeKotlinModelController().serveKotlinProject(app, appMain)
+        val all = dependenciesRequest(appMain, DEPENDENCY_SCOPE_COMPILE, DEPENDENCY_COVERAGE_ALL)
+        controller.answerWithError(app, all, ImportError.Type.ERROR_TYPE_UNSUPPORTED_MODEL_PARAMS)
+        val session = sessionWithPlan(controller)
+
+        val holder = session.load(app, assertIs(session.decisionFor(app, options)))
+
+        val failure = holder.failures.single()
+        assertEquals(all, KotlinImportModelRequest(failure.modelId, failure.parameters))
+        assertEquals(true to KotlinImportModelFailure.Kind.UNSUPPORTED, failure.required to failure.kind)
+    }
+
+    @Test
     fun `a required model KGP answers with an error is a required failure, an optional one is not`() {
         val controller = FakeKotlinModelController().serveKotlinProject(app, appMain)
-        controller.answerWithError(app, TestJvmPlan.unitModel(appMain), ImportError.Type.ERROR_TYPE_INTERNAL_ERROR)
-        controller.answerWithError(app, KotlinImportModelRequest("planExtras", null), ImportError.Type.ERROR_TYPE_UNSUPPORTED_MODEL_ID)
+        controller.answerWithError(app, unitRequest(appMain), ImportError.Type.ERROR_TYPE_INTERNAL_ERROR)
+        controller.answerWithError(
+            app,
+            dependenciesRequest(appMain, DEPENDENCY_SCOPE_COMPILER_PLUGIN, DEPENDENCY_COVERAGE_ALL),
+            ImportError.Type.ERROR_TYPE_UNSUPPORTED_MODEL_PARAMS,
+        )
         val session = sessionWithPlan(controller)
 
         val holder = session.load(app, assertIs(session.decisionFor(app, options)))
 
         assertEquals(
             listOf(
-                Triple("planUnit", true, KotlinImportModelFailure.Kind.ERROR),
-                Triple("planArguments", true, KotlinImportModelFailure.Kind.MISSING),
-                Triple("planExtras", false, KotlinImportModelFailure.Kind.UNSUPPORTED),
+                Triple(KotlinImportModelIds.COMPILATION_UNIT, true, KotlinImportModelFailure.Kind.ERROR),
+                Triple(KotlinImportModelIds.DEPENDENCIES, false, KotlinImportModelFailure.Kind.UNSUPPORTED),
             ),
             holder.failures.map { Triple(it.modelId, it.required, it.kind) },
         )
     }
 
     @Test
-    fun `a failed Tooling API call during the plan is a failure of that model only`() {
+    fun `WRONG_MODEL_PARAMS is a failure of the request, not a model this KGP lacks`() {
         val controller = FakeKotlinModelController().serveKotlinProject(app, appMain)
-        controller.answerWith(app, TestJvmPlan.unitModel(appMain), baseModel())
-        controller.failWith(app, TestJvmPlan.argumentsModel(appMain, fallback = false), IllegalStateException("boom"))
+        controller.answerWithError(
+            app,
+            dependenciesRequest(appMain, DEPENDENCY_SCOPE_COMPILER_PLUGIN, DEPENDENCY_COVERAGE_ALL),
+            ImportError.Type.ERROR_TYPE_WRONG_MODEL_PARAMS,
+        )
         val session = sessionWithPlan(controller)
 
         val holder = session.load(app, assertIs(session.decisionFor(app, options)))
 
-        assertEquals(
-            listOf(KotlinImportModelFailure.Kind.FETCH_FAILURE, KotlinImportModelFailure.Kind.MISSING),
-            holder.failures.map { it.kind },
-        )
-        assertEquals("planArguments", holder.failures.first().modelId)
+        assertFalse(KotlinImportTransportSupport.isCompatibilityError(ImportError.Type.ERROR_TYPE_WRONG_MODEL_PARAMS))
+        assertEquals(listOf(false to KotlinImportModelFailure.Kind.ERROR), holder.failures.map { it.required to it.kind })
+    }
+
+    @Test
+    fun `a failed Tooling API call during the plan is a failure of that model only`() {
+        val controller = FakeKotlinModelController().serveKotlinProject(app, appMain, appTest)
+        controller.failWith(app, unitRequest(appTest), IllegalStateException("boom"))
+        val session = sessionWithPlan(controller)
+
+        val holder = session.load(app, assertIs(session.decisionFor(app, options)))
+
+        val failure = holder.failures.single()
+        assertEquals(unitRequest(appTest), KotlinImportModelRequest(failure.modelId, failure.parameters))
+        assertEquals(KotlinImportModelFailure.Kind.FETCH_FAILURE, failure.kind)
+        assertEquals(5, holder.payloads.size, "the other models of the project are collected")
     }
 
     @Test
@@ -393,25 +452,7 @@ class KotlinImportTransportSessionTest {
         val requiredFirst = KotlinImportModelRequest("planSharedRequired", null)
         controller.answerWithError(app, optionalFirst, ImportError.Type.ERROR_TYPE_UNSUPPORTED_MODEL_ID)
         controller.answerWithError(app, requiredFirst, ImportError.Type.ERROR_TYPE_INTERNAL_ERROR)
-        val askerOne = object : KotlinImportModelsLoader(
-            BaseModel.Capability.CAPABILITY_KOTLIN_JVM,
-            KotlinImportTransportSupport.MIN_KGP_VERSION,
-        ) {
-            override fun load(requests: KotlinImportProjectRequests) {
-                requests.optional(optionalFirst)
-                requests.required(requiredFirst)
-            }
-        }
-        val askerTwo = object : KotlinImportModelsLoader(
-            BaseModel.Capability.CAPABILITY_KOTLIN_JVM,
-            KotlinImportTransportSupport.MIN_KGP_VERSION,
-        ) {
-            override fun load(requests: KotlinImportProjectRequests) {
-                requests.required(optionalFirst)
-                requests.optional(requiredFirst)
-            }
-        }
-        val session = KotlinImportTransportSession.of(controller) { listOf(askerOne, askerTwo) }
+        val session = sessionWithOppositeAsks(controller, optionalFirst, requiredFirst)
 
         val holder = session.load(app, assertIs(session.decisionFor(app, options)))
 
@@ -425,6 +466,40 @@ class KotlinImportTransportSessionTest {
     }
 
     @Test
+    fun `a later required ask upgrades a memoized optional payload, and a later optional ask does not downgrade`() {
+        val controller = FakeKotlinModelController().serveKotlinProject(app, appMain)
+        val optionalFirst = dependenciesRequest(appMain, DEPENDENCY_SCOPE_COMPILER_PLUGIN, DEPENDENCY_COVERAGE_ALL)
+        val requiredFirst = dependenciesRequest(appMain, DEPENDENCY_SCOPE_COMPILE, DEPENDENCY_COVERAGE_ALL)
+        val session = sessionWithOppositeAsks(controller, optionalFirst, requiredFirst)
+
+        val holder = session.load(app, assertIs(session.decisionFor(app, options)))
+
+        assertEquals(
+            listOf(optionalFirst to true, requiredFirst to true),
+            holder.payloads.map { KotlinImportModelRequest(it.modelId, it.parameters) to it.required },
+        )
+        assertEquals(1, controller.requestCount(app, optionalFirst), "the second ask reuses the payload")
+    }
+
+    /** Two loaders: the first asks [optionalFirst] as optional and [requiredFirst] as required, the second the other way round. */
+    private fun sessionWithOppositeAsks(
+        controller: FakeKotlinModelController,
+        optionalFirst: KotlinImportModelRequest,
+        requiredFirst: KotlinImportModelRequest,
+    ): KotlinImportTransportSession {
+        fun asker(optional: KotlinImportModelRequest, required: KotlinImportModelRequest) = object : KotlinImportModelsLoader(
+            BaseModel.Capability.CAPABILITY_KOTLIN_JVM,
+            KotlinImportTransportSupport.MIN_KGP_VERSION,
+        ) {
+            override fun load(requests: KotlinImportProjectRequests) {
+                requests.optional(optional)
+                requests.required(required)
+            }
+        }
+        return KotlinImportTransportSession.of(controller) { listOf(asker(optionalFirst, requiredFirst), asker(requiredFirst, optionalFirst)) }
+    }
+
+    @Test
     fun `a cancelled fetch aborts the sync instead of falling back to the legacy import`() {
         val controller = FakeKotlinModelController()
         controller.failWith(app, KotlinImportModelRequest.BASE, CancellationException("sync cancelled"))
@@ -434,8 +509,7 @@ class KotlinImportTransportSessionTest {
 
         // And during the plan, after some models were already fetched:
         val controllerDuringPlan = FakeKotlinModelController().serveKotlinProject(app, appMain)
-        controllerDuringPlan.answerWith(app, TestJvmPlan.unitModel(appMain), baseModel())
-        controllerDuringPlan.failWith(app, TestJvmPlan.argumentsModel(appMain, fallback = false), CancellationException("sync cancelled"))
+        controllerDuringPlan.failWith(app, dependenciesRequest(appMain, DEPENDENCY_SCOPE_COMPILE, DEPENDENCY_COVERAGE_ALL), CancellationException("sync cancelled"))
         val sessionDuringPlan = sessionWithPlan(controllerDuringPlan)
 
         val decision = assertIs<KotlinImportTransportDecision.ImportModels>(sessionDuringPlan.decisionFor(app, options))
@@ -446,8 +520,7 @@ class KotlinImportTransportSessionTest {
     @Test
     fun `the holder survives Java serialization`() {
         val controller = FakeKotlinModelController().serveKotlinProject(app, appMain)
-        controller.answerWith(app, TestJvmPlan.unitModel(appMain), baseModel())
-        controller.answerWithError(app, KotlinImportModelRequest("planExtras", null), ImportError.Type.ERROR_TYPE_UNSUPPORTED_MODEL_ID)
+        controller.answerWithError(app, dependenciesRequest(appMain, DEPENDENCY_SCOPE_COMPILER_PLUGIN, DEPENDENCY_COVERAGE_ALL), ImportError.Type.ERROR_TYPE_UNSUPPORTED_MODEL_ID)
         val session = sessionWithPlan(controller)
         val holder = session.load(app, assertIs(session.decisionFor(app, options)))
 
@@ -455,30 +528,8 @@ class KotlinImportTransportSessionTest {
         val restored = ObjectInputStream(ByteArrayInputStream(bytes)).use { it.readObject() } as KotlinImportModelsHolder
 
         assertEquals(holder.payloads.map { it.modelId }, restored.payloads.map { it.modelId })
-        assertTrue(holder.payloads.zip(restored.payloads).all { (a, b) -> a.result.contentEquals(b.result) && a.parameters.contentEquals(b.parameters) })
+        assertTrue(holder.payloads.zip(restored.payloads).all { (a, b) -> a.result.contentEquals(b.result) && a.parameters.contentEquals(b.parameters) && a.required == b.required })
         assertEquals(holder.failures.map { it.kind to it.message }, restored.failures.map { it.kind to it.message })
         assertTrue(holder.baseResult.contentEquals(restored.baseResult))
-    }
-}
-
-private object TestJvmPlan : KotlinImportModelsLoader(
-    BaseModel.Capability.CAPABILITY_KOTLIN_JVM,
-    KotlinImportTransportSupport.MIN_KGP_VERSION,
-) {
-    fun unitModel(unitId: String): KotlinImportModelRequest = KotlinImportModelRequest("planUnit", unitId.toByteArray())
-
-    fun argumentsModel(unitId: String, fallback: Boolean): KotlinImportModelRequest =
-        KotlinImportModelRequest("planArguments", unitId.toByteArray() + byteArrayOf(if (fallback) 1 else 0))
-
-    override fun load(requests: KotlinImportProjectRequests) {
-        requests.required(KotlinImportModelRequest.PROJECT_INFORMATION)
-        for (unit in requests.compilationUnitIds) {
-            requests.required(unitModel(unit.value))
-            requests.requiredWithFallback(
-                argumentsModel(unit.value, fallback = false),
-                argumentsModel(unit.value, fallback = true),
-            )
-        }
-        requests.optional(KotlinImportModelRequest("planExtras", null))
     }
 }

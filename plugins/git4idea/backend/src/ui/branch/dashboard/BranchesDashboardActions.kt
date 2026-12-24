@@ -150,7 +150,7 @@ internal object BranchesDashboardActions {
       val selection = e.getData(GIT_BRANCHES_TREE_SELECTION) ?: return
 
       if (selection.headSelected) {
-        val repositories = GitRepositoryManager.getInstance(project).repositories
+        val repositories = selection.selectedHeadRepositories.toList().ifEmpty { GitRepositoryManager.getInstance(project).repositories }
         createOrCheckoutNewBranch(project, repositories, HEAD, initialName = repositories.getCommonCurrentBranch())
       }
       else {
@@ -347,11 +347,18 @@ internal object BranchesDashboardActions {
       val branches = selection.selectedBranches
       return when {
         branches.size == 1 && selection.headSelected -> {
-          val guessRepo = GitBranchUtil.guessWidgetRepository(project, e.dataContext)
-                          ?: branches.single().repositories.singleOrNull()
-                          ?: return null
+          val branch = branches.single()
+          val widgetRepo = GitBranchUtil.guessWidgetRepository(project, e.dataContext)
+          // HEAD of a project row stands for the repositories of its project only, see [BranchNodeDescriptor.Head.repositories].
+          val headRepositories = selection.selectedHeadRepositories
+          val guessRepo =
+            if (headRepositories.isEmpty()) widgetRepo ?: branch.repositories.singleOrNull()
+            else widgetRepo?.takeIf { it in headRepositories }
+                 ?: headRepositories.firstOrNull { it in selection.getSelectedRepositories(branch) }
+                 ?: headRepositories.singleOrNull()
+          if (guessRepo == null) return null
           val currentBranch = guessRepo.currentBranch ?: return null
-          branches.single() to BranchInfo(currentBranch, true, false, GitInOutCountersInProject.EMPTY, listOf(guessRepo))
+          branch to BranchInfo(currentBranch, true, false, GitInOutCountersInProject.EMPTY, listOf(guessRepo))
         }
         branches.size == 2 -> {
           branches[0] to branches[1]
@@ -658,13 +665,15 @@ internal object BranchesDashboardActions {
         return
       }
 
-      e.presentation.isEnabled = e.getData(GIT_BRANCHES_TREE_SELECTION)?.logNavigatableNodeDescriptor != null
+      e.presentation.isEnabled = e.getData(GIT_BRANCHES_TREE_SELECTION)?.hasLogNavigatable == true
       e.presentation.isVisible = true
     }
 
     override fun actionPerformed(e: AnActionEvent) {
+      val project = e.project ?: return
       val controller = e.getData(BRANCHES_UI_CONTROLLER) ?: return
-      val selection = e.getData(GIT_BRANCHES_TREE_SELECTION)?.logNavigatableNodeDescriptor ?: return
+      val selection = e.getData(GIT_BRANCHES_TREE_SELECTION)
+                        ?.getLogNavigatable { GitBranchUtil.guessWidgetRepository(project, e.dataContext) } ?: return
       controller.navigateLogToRef(selection)
     }
   }

@@ -4,16 +4,19 @@ package com.intellij.ide.plugins.unified
 import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.ide.IdeBundle
 import com.intellij.ide.plugins.InstalledPluginsState
+import com.intellij.ide.plugins.PluginBundleCatalog
+import com.intellij.ide.plugins.PluginBundleCatalogEntry
+import com.intellij.ide.plugins.PluginBundleCatalogState
 import com.intellij.ide.plugins.PluginBundleDescriptorFile
 import com.intellij.ide.plugins.PluginBundleId
-import com.intellij.ide.plugins.PluginBundleInstallPlanner
 import com.intellij.ide.plugins.PluginBundleInstallPreview
 import com.intellij.ide.plugins.PluginBundleInstallSelection
 import com.intellij.ide.plugins.PluginBundleRegistry
-import com.intellij.ide.plugins.PluginBundleRepository
 import com.intellij.ide.plugins.PluginBundleUpdateSources
+import com.intellij.ide.plugins.PluginEnabler
+import com.intellij.ide.plugins.PluginMainDescriptor
 import com.intellij.ide.plugins.PluginManagerCore
-import com.intellij.ide.plugins.RepositoryBundleInstallSources
+import com.intellij.ide.plugins.PluginNode
 import com.intellij.ide.plugins.UnifiedPluginBundleItem
 import com.intellij.ide.plugins.isResolved
 import com.intellij.ide.plugins.marketplace.ApplyPluginsStateResult
@@ -31,17 +34,27 @@ import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.extensions.PluginId
-import com.intellij.openapi.progress.coroutineToIndicator
+import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
+import com.intellij.openapi.updateSettings.impl.PluginDownloader
+import com.intellij.openapi.updateSettings.impl.pluginsAdvertisement.PluginsAdvertiserDialogPluginInstaller
+import com.intellij.openapi.util.BuildNumber
+import com.intellij.openapi.wm.WindowManager
+import com.intellij.platform.ide.progress.withModalProgress
 import com.intellij.util.concurrency.annotations.RequiresEdt
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.jetbrains.annotations.ApiStatus
 import org.jetbrains.annotations.Nls
+import org.jetbrains.annotations.VisibleForTesting
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import javax.swing.JComponent
 
@@ -126,37 +139,12 @@ internal class UnifiedPluginBundleActions(
   }
 
   private suspend fun reviewInstall(item: UnifiedPluginBundleItem): PluginBundleChange.Install? {
-    val entry = item.repositoryEntry ?: return null
-    val (file, planner, preview) = withContext(Dispatchers.IO) {
-      coroutineToIndicator { indicator ->
-        val descriptor = PluginBundleRepository.loadDescriptorFile(entry, indicator)
-        val build = PluginManagerCore.buildNumber
-        val planner = PluginBundleInstallPlanner(registry, PluginManagerCore.getPluginSet(), build, entry.repositoryUrl,
-                                                 RepositoryBundleInstallSources(build, null))
-        Triple(descriptor, planner, planner.preview(descriptor.descriptor, includeRecommended = false))
-      }
-    }
-    val rejection = when (preview) {
-      is PluginBundleInstallPreview.AlreadyInstalled -> return null
-      PluginBundleInstallPreview.IncompatibleBuild -> IdeBundle.message("plugin.bundles.install.incompatible")
-      is PluginBundleInstallPreview.Ready -> null
-    }
-    if (rejection != null) {
-      showError(rejection)
-      return null
-    }
-    check(preview is PluginBundleInstallPreview.Ready)
-    suspend fun resolve(selection: Map<PluginId, String?>): PluginBundleInstallSelection =
-      withContext(Dispatchers.IO) { coroutineToIndicator { planner.resolveSelection(preview, selection) } }
-
-    val defaultPlan = resolve(preview.defaultSelection)
-    val plan = if (preview.canInstallFromBundleSource(entry.repositoryUrl, defaultPlan)) defaultPlan
-    else {
-      val dialog = PluginBundleInstallDialog(parent, file.descriptor.name, entry.repositoryUrl, preview, defaultPlan, scope, ::resolve)
-      dialog.show()
-      dialog.confirmedPlan ?: return null
-    }
-    return PluginBundleChange.Install(file, entry.repositoryUrl, plan.selected, plan.pluginsInInstallOrder())
+    val flow = PluginBundleInstallFlow.prepare(registry, item.repositoryEntry ?: return null)
+    val preview = flow.readyPreview(::showError) ?: return null
+    // The bundle comes from a repository record, so the flow has its descriptor file.
+    val file = checkNotNull(flow.file)
+    val plan = flow.plan(preview, parent, file.descriptor.name, scope) ?: return null
+    return PluginBundleChange.Install(file, flow.repositoryUrl, plan.selected, plan.pluginsInInstallOrder())
   }
 
   private suspend fun finishInstall(change: PluginBundleChange.Install, session: PluginManagerSession?) {
@@ -284,33 +272,262 @@ private fun PluginBundleChange.Install.hasPendingPlugins(session: PluginManagerS
     id in session.dynamicPluginsToInstall || session.pluginsToRemoveOnCancel.any { it.pluginId == id }
   }
 
+/**
+ * Returns the plugins of [selected] that are still absent. [staged] holds the plugins that a Plugins page session
+ * installed, and [result] holds the states of an apply of that session.
+ */
+private fun missingPlugins(
+  selected: List<PluginUiModel>,
+  staged: Set<PluginId> = emptySet(),
+  result: ApplyPluginsStateResult? = null,
+): List<PluginUiModel> {
+  val plugins = PluginManagerCore.getPluginSet()
+  val state = InstalledPluginsState.getInstance()
+  return selected.filterNot { plugin ->
+    val id = plugin.pluginId
+    id in staged || state.wasInstalled(id) || result?.installationStates?.get(id)?.fullyInstalled == true || plugins.isPluginInstalled(id)
+  }
+}
+
+/** Returns `true` when a plugin of [included] is installed and loads. */
+private fun hasResolvedIncluded(included: List<PluginId>): Boolean {
+  val plugins = PluginManagerCore.getPluginSet()
+  return included.any { id ->
+    val installed = plugins.findInstalledPlugin(id)
+    installed != null && plugins.resolvedPluginSet.isResolved(installed)
+  }
+}
+
+/** Reports the plugins of [missing] that the install of the bundle [name] did not add or enable. */
+private fun notifyMissingPlugins(name: String, missing: List<String>) {
+  if (missing.isEmpty()) return
+  notifyError(IdeBundle.message("plugin.bundles.install.entries.failed", name, missing.joinToString(", ")))
+}
+
 private fun recordInstall(
   change: PluginBundleChange.Install,
   registry: PluginBundleRegistry,
   staged: Set<PluginId>,
   result: ApplyPluginsStateResult? = null,
 ) {
-  val plugins = PluginManagerCore.getPluginSet()
-  val state = InstalledPluginsState.getInstance()
-  val missing = change.selected.filterNot { plugin ->
-    val id = plugin.pluginId
-    id in staged || state.wasInstalled(id) || result?.installationStates?.get(id)?.fullyInstalled == true || plugins.isPluginInstalled(id)
-  }
-  val includedInstalled = change.file.descriptor.included.any { id ->
-    val installed = plugins.findInstalledPlugin(id)
-    installed != null && plugins.resolvedPluginSet.isResolved(installed)
-  }
+  val missing = missingPlugins(change.selected, staged, result)
+  val includedInstalled = hasResolvedIncluded(change.file.descriptor.included)
   if (includedInstalled || missing.size < change.selected.size) {
-    synchronized(bundleCommitLock) {
-      if (registry.registerIfAbsent(change.file)) service<PluginBundleUpdateSources>()[change.id] = change.source
-    }
-    if (missing.isNotEmpty()) {
-      val names = missing.joinToString(", ") { it.name ?: it.pluginId.idString }
-      notifyError(IdeBundle.message("plugin.bundles.install.entries.failed", change.name, names))
-    }
+    registerBundle(registry, change.file, change.source)
+    notifyMissingPlugins(change.name, missing.map { it.name ?: it.pluginId.idString })
   }
   else {
     notifyError(IdeBundle.message("plugin.bundles.install.no.installed.entries", change.name))
+  }
+}
+
+/** Gives the bundle of [file] an installed record and the update source [source], when it has no installed record. */
+private fun registerBundle(registry: PluginBundleRegistry, file: PluginBundleDescriptorFile, source: String?) {
+  synchronized(bundleCommitLock) {
+    if (registry.registerIfAbsent(file)) service<PluginBundleUpdateSources>()[file.descriptor.id] = source
+  }
+}
+
+/**
+ * The plugin operations of an install outside the Plugins page. The product uses the installer of the plugin
+ * advertiser and the headless enabler, see [AdvertiserInstallOperations]. A test gives another implementation.
+ */
+internal interface StandaloneInstallOperations {
+  /** Tells if the user disabled the plugin [pluginId]. */
+  fun isDisabled(pluginId: PluginId): Boolean
+
+  /** Enables [plugins] with [enabled] `true`, and disables them with [enabled] `false`. */
+  @RequiresEdt
+  fun setEnabled(plugins: List<PluginMainDescriptor>, enabled: Boolean)
+
+  /**
+   * Starts the install of [downloaders], and gives the result of the install to [onResult]. [customPlugins] holds the
+   * plugins that come from a custom repository.
+   *
+   * It returns `false` when the installer refuses the install. The installer then enables no plugin.
+   */
+  @RequiresEdt
+  fun startInstall(downloaders: List<PluginDownloader>, customPlugins: List<PluginNode>, onResult: (Boolean) -> Unit): Boolean
+}
+
+/** The product implementation of [StandaloneInstallOperations]. */
+private class AdvertiserInstallOperations(private val project: Project) : StandaloneInstallOperations {
+  override fun isDisabled(pluginId: PluginId): Boolean = PluginManagerCore.isDisabled(pluginId)
+
+  override fun setEnabled(plugins: List<PluginMainDescriptor>, enabled: Boolean) {
+    if (enabled) PluginEnabler.HEADLESS.enable(plugins) else PluginEnabler.HEADLESS.disable(plugins)
+  }
+
+  override fun startInstall(
+    downloaders: List<PluginDownloader>,
+    customPlugins: List<PluginNode>,
+    onResult: (Boolean) -> Unit,
+  ): Boolean {
+    val installer = PluginsAdvertiserDialogPluginInstaller(project, downloaders, customPlugins) { onResult(it) }
+    return installer.doInstallPlugins({ true }, ModalityState.nonModal())
+  }
+}
+
+/**
+ * Installs a known bundle of the [PluginBundleCatalog] outside the Plugins page. It uses the plan and the review dialog of
+ * the bundle install. It installs each absent included plugin with its required dependencies, and it enables each
+ * disabled included plugin. It also works for a bundle with an installed record.
+ */
+@ApiStatus.Internal
+object StandalonePluginBundleInstall {
+  /**
+   * Installs the bundle [bundleId] for [project]. It returns `true` when the install added or enabled a plugin. A
+   * cancel of the review dialog returns `false`. A failure shows the error of the bundle install and returns `false`.
+   * An install that achieves nothing notifies the user and returns `false`, and the bundle then gets no installed
+   * record.
+   */
+  suspend fun install(project: Project, bundleId: String): Boolean {
+    val catalog = PluginBundleCatalog.getInstance()
+    if (!catalog.isAvailable) return false
+    val entry = (catalog.state.value as? PluginBundleCatalogState.Loaded)?.bundles?.get(bundleId) ?: return false
+    val registry = PluginBundleRegistry()
+    val flow = try {
+      withModalProgress(project, IdeBundle.message("plugin.bundles.install.preparing", entry.name)) {
+        PluginBundleInstallFlow.prepare(registry, entry.repositoryEntry, entry.installed, suggestion = true)
+      }
+    }
+    catch (e: Exception) {
+      rethrowControlFlowException(e)
+      LOG.info("Cannot prepare plugin bundle '$bundleId'", e)
+      showStandaloneError(project, IdeBundle.message("plugin.bundles.install.prepare.failed", entry.name))
+      return false
+    }
+    val preview = flow.readyPreview { showStandaloneError(project, it) } ?: return false
+    val plan = review(project, entry.name, flow, preview) ?: return false
+
+    val outcome = try {
+      installPlan(plan, preview, PluginManagerCore.buildNumber, AdvertiserInstallOperations(project))
+    }
+    catch (e: Exception) {
+      rethrowControlFlowException(e)
+      LOG.info("Cannot install plugin bundle '$bundleId'", e)
+      showStandaloneError(project, IdeBundle.message("plugin.bundles.install.failed", entry.name))
+      return false
+    }
+    when (outcome) {
+      InstallOutcome.INSTALLED -> Unit
+      InstallOutcome.FAILED -> {
+        showStandaloneError(project, IdeBundle.message("plugin.bundles.install.failed", entry.name))
+        return false
+      }
+      // The installer told the user, or an administrator policy blocks the install and only the log holds the reason.
+      InstallOutcome.NOT_STARTED -> {
+        LOG.info("The install of plugin bundle '$bundleId' did not start")
+        return false
+      }
+    }
+    val recorded = recordStandaloneInstall(entry, flow, registry, plan, preview)
+    catalog.refreshInstalled()
+    return recorded
+  }
+
+  /**
+   * Checks what the install achieved, and gives the bundle an installed record when it added or enabled a plugin. It
+   * reports each plugin of the plan that is still absent, and it reports an install that achieved nothing. It uses the
+   * notification of the Plugins page for both, because a partial install is no hard failure.
+   *
+   * Returns `true` when the install achieved something.
+   */
+  private suspend fun recordStandaloneInstall(
+    entry: PluginBundleCatalogEntry,
+    flow: PluginBundleInstallFlow,
+    registry: PluginBundleRegistry,
+    plan: PluginBundleInstallSelection,
+    preview: PluginBundleInstallPreview.Ready,
+  ): Boolean = withContext(Dispatchers.IO) {
+    val missing = missingPlugins(plan.selected)
+    // An enable takes effect at once, and the plugin loads only after a restart. So the disabled state tells the result.
+    val (stillDisabled, enabled) = preview.toEnable.partition { PluginManagerCore.isDisabled(it.pluginId) }
+    val included = preview.entries.filter { it.included }.map { it.id }
+    if (missing.size == plan.selected.size && enabled.isEmpty() && !hasResolvedIncluded(included)) {
+      notifyError(IdeBundle.message("plugin.bundles.install.no.installed.entries", entry.name))
+      return@withContext false
+    }
+    val file = flow.file
+    if (file != null) {
+      try {
+        registerBundle(registry, file, flow.repositoryUrl)
+      }
+      catch (e: IOException) {
+        LOG.warn("Cannot record plugin bundle '${entry.id}'", e)
+      }
+    }
+    notifyMissingPlugins(entry.name, missing.map { it.name ?: it.pluginId.idString } + stillDisabled.map { it.name })
+    true
+  }
+
+  private suspend fun review(
+    project: Project,
+    name: String,
+    flow: PluginBundleInstallFlow,
+    preview: PluginBundleInstallPreview.Ready,
+  ): PluginBundleInstallSelection? = withContext(Dispatchers.EDT) {
+    val parent = WindowManager.getInstance().getFrame(project)?.rootPane ?: return@withContext null
+    coroutineScope { flow.plan(preview, parent, name, this) }
+  }
+
+  /**
+   * Installs the plugins of [plan] and enables the disabled included plugins of [preview]. It enables them before the
+   * installer runs, because the installer asks the user about a disabled dependency. When the installer refuses the
+   * install, it enables no plugin, so this method undoes that early enable.
+   *
+   * [operations] gives the installer and the enabler of the plugins.
+   */
+  @VisibleForTesting
+  internal suspend fun installPlan(
+    plan: PluginBundleInstallSelection,
+    preview: PluginBundleInstallPreview.Ready,
+    build: BuildNumber,
+    operations: StandaloneInstallOperations,
+  ): InstallOutcome {
+    val plugins = plan.pluginsInInstallOrder()
+    val downloaders = withContext(Dispatchers.IO) {
+      plugins.map { PluginDownloader.createDownloader(it, it.repositoryName, build) } +
+      preview.toEnable.map { PluginDownloader.createDownloader(it) }
+    }
+    if (downloaders.isEmpty()) return InstallOutcome.NOT_STARTED
+    val customPlugins = plugins.filter { it.repositoryName != null }.mapNotNull { it.getDescriptor() as? PluginNode }
+    val result = CompletableDeferred<Boolean>()
+    // The installer asks about each disabled dependency of a downloaded plugin. These plugins need no question.
+    val enableEarly = if (plugins.isEmpty()) emptyList() else preview.toEnable.filter { operations.isDisabled(it.pluginId) }
+    val started = withContext(Dispatchers.EDT) {
+      if (enableEarly.isNotEmpty()) {
+        operations.setEnabled(enableEarly, enabled = true)
+      }
+      operations.startInstall(downloaders, customPlugins) { result.complete(it) }
+    }
+    if (!started) {
+      // The installer refused the install, and it enabled no plugin. So the early enable needs an undo.
+      if (enableEarly.isNotEmpty()) withContext(Dispatchers.EDT) { operations.setEnabled(enableEarly, enabled = false) }
+      return InstallOutcome.NOT_STARTED
+    }
+    return if (result.await()) InstallOutcome.INSTALLED else InstallOutcome.FAILED
+  }
+
+  /** The result of the install of a plan. */
+  internal enum class InstallOutcome {
+    /** The install ran, and it reported a success. */
+    INSTALLED,
+
+    /** The install ran, and it reported a failure. */
+    FAILED,
+
+    /**
+     * The install did not start. Either the plan held no plugin, or the installer refused it. The installer asks the
+     * user about a third party plugin, and it only logs a block of an administrator policy.
+     */
+    NOT_STARTED,
+  }
+
+  private suspend fun showStandaloneError(project: Project, message: @Nls String) {
+    withContext(Dispatchers.EDT) {
+      Messages.showErrorDialog(project, message, IdeBundle.message("plugin.bundles.operation.error.title"))
+    }
   }
 }
 

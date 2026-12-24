@@ -22,9 +22,13 @@ Each tool gives candidates, not a proof. Read each candidate before you act on i
 Each kind of `--match` also lists the stricter kinds. `accio duplicates --help` says what each kind is and what accio
 leaves out. A file-name glob narrows a scope to a language: `--scope <dir>/ --scope '*.kt'`. An area with
 `code_gates` in its `BUILD.bazel` has a `code-gates.json`, whose `duplicateScopes` and `duplicateLanguages` give the
-scope of its gate. It runs its gate with `./community/tools/code-gates.cmd <area>`, for example `plugins/air`: the
-clones, the clone markers and the length of each Rust test file, with no lock of Bazel. `--changed` fails only on the
-clones of the change of the checkout. `--unused` runs its dead-code gate.
+scope of its gate. It runs its gates with `./community/tools/code-gates.cmd <area>`, for example `plugins/air`, with no
+lock of Bazel:
+
+- With no flag, it checks the clones and the clone markers.
+- `--check` checks the rules of `code-rules.toml` of the area, for example the length of each Rust test file.
+- `--changed` runs both checks on the change of the checkout. Run it before a commit.
+- `--unused` runs the dead-code gate.
 
 ## Before a plan: the owner check
 
@@ -75,7 +79,7 @@ others: an edit that may have missed a copy.
 `accio unused --scope <dir>/ --limit 1000` gives the candidates. The `note` of the answer
 explains each mark, and `accio unused --help` says what the scan leaves out and cannot see.
 
-- A `(generated)` icon field: delete its SVG and generate the icon class again with the `icons` skill. First
+- A `(generated)` icon field: delete its SVG and generate the icon class again with the `icons` guide of the `swing-ui` skill. First
   search the SVG file name over the whole repository. A `SKILL.md` can name it as an icon, and then the fix is an
   `icon-robots.txt` skip.
 - A `(published)` candidate is a published API. Keep it unless its owner decides otherwise.

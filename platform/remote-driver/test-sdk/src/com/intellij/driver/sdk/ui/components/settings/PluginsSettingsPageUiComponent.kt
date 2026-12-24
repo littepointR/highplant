@@ -174,7 +174,7 @@ class PluginsSettingsPageUiComponent(data: ComponentData) : LoadablePluginsUiCom
     waitLoaded()
   }
 
-  fun waitUpdatesLoaded(timeout: Duration = 60.seconds) {
+  fun waitPluginsUpdatesLoaded(timeout: Duration = 60.seconds) {
     waitFor("Expected NO update checking indicator on Plugins page", timeout) {
       checkUpdatesProgress.notPresent()
     }
@@ -240,7 +240,7 @@ class PluginsSettingsPageUiComponent(data: ComponentData) : LoadablePluginsUiCom
   }
 
   @Suppress("OPT_IN_USAGE")
-  fun searchForPlugin(pluginName: String): PluginsSettingsPageUiComponent {
+  fun searchForPluginWithTyping(pluginName: String): PluginsSettingsPageUiComponent {
     step("Search for '$pluginName'") {
       searchPluginTextField.waitFound()
       if (isUnifiedPage) {
@@ -259,7 +259,7 @@ class PluginsSettingsPageUiComponent(data: ComponentData) : LoadablePluginsUiCom
   }
 
   //don't use real typing (real typing is check in PluginsSearchUiTest.kt)
-  fun searchFor(searchText: String): PluginsSettingsPageUiComponent {
+  fun searchForPlugin(searchText: String): PluginsSettingsPageUiComponent {
     step("Search for '$searchText'") {
       searchPluginTextField.click()
       searchPluginTextField.text = searchText
@@ -782,6 +782,7 @@ class PluginDetailsPage(data: ComponentData) : LoadablePluginsUiComponent(data) 
     xx(UpdateSourceBannerUiComponent::class.java) { byType("com.intellij.ide.plugins.newui.UpdateSourceBanner") }
   val versionPanel: UiComponent = x { byType("com.intellij.ide.plugins.newui.VersionPanel") }
   val pluginHomepage: UiComponent = x("Plugin homepage link") { byAccessibleName("Plugin homepage") }
+  val updateModeButton: UiComponent = x("Update mode button") { and(byType(JButton::class.java), byAccessibleName("Update mode")) }
 
   fun hasUnknownUpdateSourceWarningBanner(): Boolean = updateSourceBanners.list().any { it.isWarning() }
   fun hasUpdateSourceSetBanner(): Boolean = updateSourceBanners.list().any { it.isSuccess() }
@@ -849,10 +850,20 @@ class PluginDetailsPage(data: ComponentData) : LoadablePluginsUiComponent(data) 
   }
 
 
-  fun uninstallPlugin(): PluginDetailsPage {
+  /**
+   * Selects Uninstall in the dropdown and confirms the "Uninstall Plugin?" dialog with Yes.
+   * When [expectedDialogSubText] is not null, the dialog text must contain it.
+   */
+  fun uninstallPlugin(expectedDialogSubText: String? = null): PluginDetailsPage {
     step("Click on dropdown and uninstall plugin") {
       arrowButton.click()
-      driver.ui.popup().waitFound().accessibleList().clickItem("Uninstall")
+      driver.ui.popup().accessibleList().clickItem("Uninstall")
+    }
+    step("Confirm the Uninstall Plugin dialog") {
+      driver.ui.dialog(title = "Uninstall Plugin?") {
+        if (expectedDialogSubText != null) waitContainsText(expectedDialogSubText)
+        button("Yes").click()
+      }
     }
     return this
   }

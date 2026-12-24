@@ -13,24 +13,33 @@ import org.jetbrains.kotlin.analysis.api.components.importingScopeContext
 import org.jetbrains.kotlin.analysis.api.components.scopeContext
 import org.jetbrains.kotlin.analysis.api.expressions.expectedType
 import org.jetbrains.kotlin.analysis.api.expressions.expressionType
+import org.jetbrains.kotlin.analysis.api.resolution.KaFunctionCall
+import org.jetbrains.kotlin.analysis.api.resolution.symbol
 import org.jetbrains.kotlin.analysis.api.resolution.symbols
 import org.jetbrains.kotlin.analysis.api.resolution.tryResolveSymbols
+import org.jetbrains.kotlin.analysis.api.symbols.KaFunctionSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
 import org.jetbrains.kotlin.analysis.api.types.KaClassType
 import org.jetbrains.kotlin.analysis.api.types.KaErrorType
+import org.jetbrains.kotlin.analysis.api.types.KaSubtypingErrorTypePolicy
 import org.jetbrains.kotlin.analysis.api.types.KaType
+import org.jetbrains.kotlin.analysis.api.types.KaTypeParameterType
 import org.jetbrains.kotlin.analysis.api.types.arrayElementType
 import org.jetbrains.kotlin.analysis.api.types.typeCreation.typeCreator
+import org.jetbrains.kotlin.analysis.api.types.upperBoundIfFlexible
 import org.jetbrains.kotlin.analysis.api.types.withNullability
 import org.jetbrains.kotlin.config.LanguageVersionSettings
+import org.jetbrains.kotlin.idea.base.analysis.api.utils.CallParameterInfoProvider
 import org.jetbrains.kotlin.idea.base.analysis.api.utils.KtSymbolFromIndexProvider
+import org.jetbrains.kotlin.idea.base.analysis.api.utils.collectCallCandidates
 import org.jetbrains.kotlin.idea.base.analysis.api.utils.getDefaultImportPaths
 import org.jetbrains.kotlin.idea.base.util.ImportableFqNameClassifier
 import org.jetbrains.kotlin.idea.completion.impl.k2.KotlinFirCompletionParameters.Companion.languageVersionSettings
 import org.jetbrains.kotlin.idea.completion.impl.k2.KotlinFirCompletionParameters.Companion.useSiteModule
 import org.jetbrains.kotlin.idea.completion.impl.k2.checkers.CompletionVisibilityChecker
 import org.jetbrains.kotlin.idea.completion.impl.k2.contributors.helpers.CallableMetadataProvider
+import org.jetbrains.kotlin.idea.completion.impl.k2.contributors.helpers.CallableMetadataProvider.replaceTypeArgumentsWithStarProjections
 import org.jetbrains.kotlin.idea.completion.impl.k2.weighers.ContextualSymbolsCache
 import org.jetbrains.kotlin.idea.completion.isPositionInsideImportOrPackageDirective
 import org.jetbrains.kotlin.idea.completion.isPositionSuitableForNull
@@ -45,6 +54,7 @@ import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.StandardClassIds
 import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
+import org.jetbrains.kotlin.psi.KtCallElement
 import org.jetbrains.kotlin.psi.KtCatchClause
 import org.jetbrains.kotlin.psi.KtCollectionLiteralExpression
 import org.jetbrains.kotlin.psi.KtElement
@@ -52,9 +62,12 @@ import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtIsExpression
 import org.jetbrains.kotlin.psi.KtSimpleNameExpression
 import org.jetbrains.kotlin.psi.KtThrowExpression
+import org.jetbrains.kotlin.psi.KtValueArgument
+import org.jetbrains.kotlin.psi.KtValueArgumentList
 import org.jetbrains.kotlin.psi.psiUtil.getOutermostParenthesizerOrThis
 import org.jetbrains.kotlin.psi.psiUtil.getQualifiedExpressionForSelectorOrThis
 import org.jetbrains.kotlin.resolve.ImportPath
+import org.jetbrains.kotlin.types.Variance
 
 /**
  * This class contains data that is common for all contexts that run within the same [KaSession].
@@ -69,7 +82,7 @@ internal class K2CompletionSectionCommonData<P : KotlinRawPositionContext> priva
     val session: KaSession,
     val languageVersionSettings: LanguageVersionSettings,
     val scopeContext: KaScopeContext,
-    val expectedType: KaType?,
+    val expectedTypes: List<KaType>,
     val preferredSubtype: KaClassType?,
     val actualReceiverTypes: List<List<KaType>>,
     val symbolsToSkip: Set<KaSymbol>,
@@ -95,10 +108,11 @@ internal class K2CompletionSectionCommonData<P : KotlinRawPositionContext> priva
             val positionContext = completionContext.positionContext
             val nameReferenceContext = positionContext as? KotlinNameReferencePositionContext
 
-            val expectedType = nameReferenceContext?.let { computeExpectedType(it) }
+            val expectedTypes = nameReferenceContext?.let { computeExpectedTypes(it) }.orEmpty()
+            // Smart completion only works with expected types
             if (nameReferenceContext != null
                 && parameters.completionType == CompletionType.SMART
-                && expectedType == null
+                && expectedTypes.isEmpty()
             ) return null
 
             val completionFile = parameters.completionFile
@@ -116,7 +130,7 @@ internal class K2CompletionSectionCommonData<P : KotlinRawPositionContext> priva
                 session = session,
                 languageVersionSettings = parameters.languageVersionSettings,
                 scopeContext = scopeContext,
-                expectedType = expectedType,
+                expectedTypes = expectedTypes,
                 preferredSubtype = nameReferenceContext?.let { computePreferredSubtype(it) },
                 actualReceiverTypes = nameReferenceContext?.let { computeActualReceiverTypes(it, scopeContext) }.orEmpty(),
                 symbolsToSkip = setOfNotNull(nameReferenceContext?.let { computeSymbolToSkip(it) }),
@@ -137,7 +151,7 @@ private fun KtElement.getParentForExpectedType(): PsiElement? {
 }
 
 context(_: KaSession)
-private fun computeExpectedType(positionContext: KotlinNameReferencePositionContext): KaType? {
+private fun computeExpectedTypes(positionContext: KotlinNameReferencePositionContext): List<KaType> {
     val nameExpression = positionContext.nameExpression
     val nameExpressionParent = nameExpression.getParentForExpectedType()
     return when {
@@ -146,15 +160,104 @@ private fun computeExpectedType(positionContext: KotlinNameReferencePositionCont
         // currently in case of callable references actual types are calculated incorrectly, which is why we don't use information
         // about expected type at all
         // TODO: calculate actual types for callable references correctly and use information about expected type
-        positionContext is KotlinCallableReferencePositionContext -> null
-        nameExpression.expectedType != null -> nameExpression.expectedType
-        nameExpressionParent is KtBinaryExpression -> getEqualityExpectedType(nameExpression, nameExpressionParent)
-        nameExpressionParent is KtCollectionLiteralExpression -> getAnnotationLiteralExpectedType(nameExpressionParent)
+        positionContext is KotlinCallableReferencePositionContext -> emptyList()
+        nameExpressionParent is KtValueArgument -> getValueArgumentExpectedTypes(nameExpressionParent, nameExpression.expectedType)
+        nameExpression.expectedType != null -> listOfNotNull(nameExpression.expectedType)
+        nameExpressionParent is KtBinaryExpression -> listOfNotNull(getEqualityExpectedType(nameExpression, nameExpressionParent))
+        nameExpressionParent is KtCollectionLiteralExpression -> listOfNotNull(getAnnotationLiteralExpectedType(nameExpressionParent))
         nameExpressionParent is KtThrowExpression -> {
-            typeCreator.classType(StandardClassIds.Throwable)
+            listOf(typeCreator.classType(StandardClassIds.Throwable))
         }
-        else -> null
+
+        else -> emptyList()
     }
+}
+
+/**
+ * Returns the type that this call expects for the passed [valueArgument].
+ * If the call does not accept the [valueArgument], `null` is returned.
+ */
+context(_: KaSession)
+private fun KaFunctionCall<*>.getExpectedType(valueArgument: KtValueArgument): KaType? {
+    val parameter = valueArgumentMapping[valueArgument.getArgumentExpression()] ?: return null
+    val isSpread = valueArgument.getSpreadElement() != null
+    return when {
+        // A spread or named argument of a `vararg` parameter expects an array, but the parameter has the element type
+        parameter.symbol.isVararg && (isSpread || valueArgument.isNamed()) -> typeCreator.arrayType(parameter.returnType) {
+            variance = Variance.OUT_VARIANCE
+        }
+        // Only a `vararg` parameter accepts a spread argument
+        isSpread -> null
+        else -> parameter.returnType
+    }
+}
+
+/**
+ * Returns the types that the overloads of the call expect at the position of the [valueArgument].
+ * Overloads that do not accept the arguments before the [valueArgument] are only used if no other overload exists.
+ *
+ * The [resolvedExpectedType] is the single expected type from the Analysis API, which only considers one of the overloads.
+ * It is the fallback if the overloads do not provide a type.
+ */
+context(_: KaSession)
+private fun getValueArgumentExpectedTypes(
+    valueArgument: KtValueArgument,
+    resolvedExpectedType: KaType?,
+): List<KaType> {
+    val fallback = listOfNotNull(resolvedExpectedType)
+    val valueArgumentList = valueArgument.parent as? KtValueArgumentList ?: return fallback
+    val callElement = valueArgumentList.parent as? KtCallElement ?: return fallback
+    val argumentIndex = valueArgumentList.arguments.indexOf(valueArgument)
+
+    val calls = collectCallCandidates(callElement)
+        .mapNotNull { it.candidate as? KaFunctionCall<*> }
+        .filter { it.getExpectedType(valueArgument) != null }
+
+    // The candidates are collected before type inference finishes, so a parameter type can still contain a type parameter
+    // of the called function, such as `T` or `List<T>`. We cannot compare other types with it, so we handle these calls separately.
+    val (uninferredCalls, concreteCalls) = calls
+        .filterNot { call ->
+            CallParameterInfoProvider.hasTypeMismatchBeforeCurrent(
+                sourceElement = callElement,
+                argumentMapping = call.valueArgumentMapping,
+                currentArgumentIndex = argumentIndex,
+                // An unresolved argument does not rule out an overload
+                subtypingErrorTypePolicy = KaSubtypingErrorTypePolicy.LENIENT,
+            )
+        }.ifEmpty { calls }
+        .partition {
+            it.getExpectedType(valueArgument)?.containsUninferredTypeOf(it.symbol) == true
+        }
+
+    val concreteTypes = concreteCalls.mapNotNull {
+        it.getExpectedType(valueArgument)
+    }.distinct()
+    if (uninferredCalls.isEmpty() && concreteTypes.isNotEmpty()) return concreteTypes
+
+    val typesForUninferredCalls = if (resolvedExpectedType != null && resolvedExpectedType !in concreteTypes) {
+        // Unlike the candidate, `resolvedExpectedType` has the inferred type, so we use the
+        // Analysis API's expected type because it is more likely to be correct.
+        fallback
+    } else {
+        // We replace uninferred types with star projections because anything can be passed to them
+        uninferredCalls.mapNotNull {
+            it.getExpectedType(valueArgument)?.replaceTypeArgumentsWithStarProjections()
+        }
+    }
+
+    return (concreteTypes + typesForUninferredCalls).distinct()
+}
+
+/**
+ * Returns whether this parameter type of the called [symbol] contains a type parameter of the [symbol] that is not inferred.
+ * The Analysis API represents some of these type parameters as error types.
+ */
+context(_: KaSession)
+private fun KaType.containsUninferredTypeOf(symbol: KaFunctionSymbol): Boolean = when (val type = upperBoundIfFlexible()) {
+    is KaErrorType -> true
+    is KaTypeParameterType -> type.symbol in symbol.typeParameters
+    is KaClassType -> type.typeArguments.any { it.type?.containsUninferredTypeOf(symbol) == true }
+    else -> false
 }
 
 /**

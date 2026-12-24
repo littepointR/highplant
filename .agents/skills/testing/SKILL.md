@@ -1,9 +1,14 @@
 ---
 name: testing
-description: Run or troubleshoot IntelliJ tests with `bt.cmd` or `tests.cmd`.
+description: "Run, write or troubleshoot IntelliJ tests: `bt.cmd`, `tests.cmd`, JUnit 5 fixtures and EDT, migration of module tests to Bazel."
 ---
 
 # Testing Guide for IntelliJ IDEA
+
+This page runs tests. Two tasks have their own guide:
+
+- Write a JUnit 5 test, with its fixtures, lifecycle and EDT rules: [writing-tests](writing-tests/GUIDE.md).
+- Migrate the tests of a JPS module to Bazel, or debug a test that fails only under Bazel: [bazel-test-migration](bazel-test-migration/GUIDE.md).
 
 ## Quick Start
 
@@ -259,13 +264,13 @@ Extra `-D...` arguments are passed through as JVM flags to `org.jetbrains.intell
 
 **Bazel build fails before tests run:**
 - Check module dependencies in `.iml` file
-- Consult [module-dependencies](../module-dependencies/SKILL.md)
+- Consult [module-dependencies](../plugin-modules/module-dependencies/GUIDE.md)
 
 Read [references/testing-internals.md](references/testing-internals.md) when you debug the test discovery or the runner of `bt.cmd` or `tests.cmd`. Examples are a test that is not found, the wrong tests that run, a pattern that matches no class, and the bucketing.
 
 ## Writing Tests
 
-Always read [Writing Tests](../writing-tests/SKILL.md) before you write a new test.
+Always read [Writing Tests](writing-tests/GUIDE.md) before you write a new test.
 
 ## Additional Resources
 

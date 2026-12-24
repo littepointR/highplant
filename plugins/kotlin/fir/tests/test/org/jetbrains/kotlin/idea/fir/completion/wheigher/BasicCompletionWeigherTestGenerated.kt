@@ -553,6 +553,35 @@ abstract class BasicCompletionWeigherTestGenerated {
 
     @TestApplication
     @TestDataPath("\$PROJECT_ROOT/community/plugins/kotlin/fir/tests")
+    @TestMetadata("../../completion/testData/weighers/basic/overloads")
+    class Overloads : AbstractBasicCompletionWeigherTest() {
+        @Test
+        @TestMetadata("ExpectedTypes.kt")
+        fun testExpectedTypes() {
+            runTest("../../completion/testData/weighers/basic/overloads/ExpectedTypes.kt")
+        }
+
+        @Test
+        @TestMetadata("OnlyUnrestrictedTypeParameters.kt")
+        fun testOnlyUnrestrictedTypeParameters() {
+            runTest("../../completion/testData/weighers/basic/overloads/OnlyUnrestrictedTypeParameters.kt")
+        }
+
+        @Test
+        @TestMetadata("SealedMembers.kt")
+        fun testSealedMembers() {
+            runTest("../../completion/testData/weighers/basic/overloads/SealedMembers.kt")
+        }
+
+        @Test
+        @TestMetadata("UnrestrictedTypeParameter.kt")
+        fun testUnrestrictedTypeParameter() {
+            runTest("../../completion/testData/weighers/basic/overloads/UnrestrictedTypeParameter.kt")
+        }
+    }
+
+    @TestApplication
+    @TestDataPath("\$PROJECT_ROOT/community/plugins/kotlin/fir/tests")
     @TestMetadata("../../completion/testData/weighers/basic/parameterNameAndType")
     class ParameterNameAndType : AbstractBasicCompletionWeigherTest() {
         @Test

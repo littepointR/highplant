@@ -12,7 +12,7 @@ tables name the community products and the community tables in `community`, see 
 load("//platform/build-scripts/bazel-rules:content_module_jar.bzl", "dist_platform_jar")
 load("//platform/build-scripts/bazel-rules:dist_archive_tree.bzl", "dist_archive_tree")
 load("//platform/build-scripts/bazel-rules:dist_content.bzl", "dist_platform_content", "dist_platform_payload", "dist_plugin_content", "dist_runtime_content")
-load("//platform/build-scripts/bazel-rules:dist_product_files.bzl", "MAC_APP_FILES", "build_txt_destination", "dist_product_files", "home_file_output", "home_prefix", "mac_app_icon_roles", "product_info_destination", "vm_options_file_name")
+load("//platform/build-scripts/bazel-rules:dist_product_files.bzl", "MAC_APP_FILES", "build_txt_destination", "dist_launch_model", "dist_product_files", "dist_third_party_libraries_table", "home_file_output", "home_prefix", "mac_app_icon_roles", "product_info_destination", "vm_options_file_name")
 load("//platform/build-scripts/bazel-rules:dist_runtime_module_repository.bzl", "dist_runtime_layout_parts", "dist_runtime_module_repository")
 load("//platform/build-scripts/bazel-rules:intellij_dist.bzl", "intellij_components_dist", "intellij_packed_jars_component")
 load("//platform/build-scripts/bazel-rules/ij-ide-build-settings:defs.bzl", "ide_build_marker")
@@ -284,6 +284,48 @@ def _launcher_archive_directory(platform):
     parts = platform_parts(platform)
     return _LAUNCHER_REPOSITORY + _LAUNCHER_ARCHIVE_OS[parts.os] + "-" + _LAUNCHER_ARCHIVE_ARCH[parts.arch] + "/"
 
+_MODEL_OS_NAMES = {"darwin": "macOS", "linux": "Linux", "windows": "Windows"}
+
+def _launch_launcher(launch):
+    """Returns the resolved launcher struct of `launch`, reading `baseFileName` and `languageServer` from `launch.model`."""
+    launcher = getattr(launch, "launcher", None)
+    return struct(
+        base_file_name = (getattr(launcher, "base_file_name", None) if launcher else None) or launch.model["baseFileName"],
+        language_server = getattr(launcher, "language_server", launch.model.get("languageServer", False)) if launcher else launch.model.get("languageServer", False),
+        windows_gui = getattr(launcher, "windows_gui", True) if launcher else True,
+        windows_console = getattr(launcher, "windows_console", True) if launcher else True,
+        copies = getattr(launcher, "copies", {}) if launcher else {},
+    )
+
+def _launch_product_code(launch):
+    return getattr(launch, "product_code", None) or launch.model.get("productCode")
+
+def _launch_main_class(launch):
+    return getattr(launch, "main_class", None) or launch.model["launch"]["mainClass"]
+
+def _frontend_vmoptions(launch):
+    explicit = getattr(launch, "frontend_vmoptions", None)
+    if explicit != None:
+        return explicit
+    if launch.model.get("frontendVmOptions") == None:
+        return None
+    for cmd in launch.model.get("customCommands", []):
+        if "thinClient" in cmd.get("commands", []):
+            paths = cmd.get("vmOptionsFilePath", {})
+            return {os: paths[os_name].rpartition("/")[2] for os, os_name in _MODEL_OS_NAMES.items()}
+    fail("The launch model states frontendVmOptions, but no thinClient command names vmOptionsFilePath")
+
+def expand_launch_model(model):
+    """Expands compact Starlark fields of a launch model back into the JSON shape expected by `product-files`."""
+    mac_bundle = model.get("macBundle")
+    if mac_bundle == None or "fileAssociations" not in mac_bundle:
+        return model
+    expanded = [
+        {"extension": entry} if type(entry) == "string" else entry
+        for entry in mac_bundle["fileAssociations"]
+    ]
+    return dict(model, macBundle = dict(mac_bundle, fileAssociations = expanded))
+
 def _windows_launchers(launcher):
     """The Windows launchers of a product, as `struct(kind, archive_file, path)` entries.
 
@@ -311,7 +353,7 @@ def _embedded_frontend_launchers(tables, plan):
     if not frontend:
         return None
     frontend_plan = _plan(tables, frontend)
-    return struct(product = frontend, plan = frontend_plan, launchers = _windows_launchers(frontend_plan.launch.launcher))
+    return struct(product = frontend, plan = frontend_plan, launchers = _windows_launchers(_launch_launcher(frontend_plan.launch)))
 
 def _launcher_files(launcher, platform, windows_launcher_sources, frontend_launchers = []):
     """The native launcher files of one host platform, as `struct(source, path, executable)` entries.
@@ -397,18 +439,8 @@ def _vm_options_file_name(launch, os):
 
     The name follows from the launcher facts, see `vm_options_file_name`.
     """
-    return vm_options_file_name(os, launch.launcher.base_file_name, launch.launcher.language_server)
-
-def _launch_model(tables, product):
-    """The label of the launch model of `product`: `<build package>/dist-launch:<case-safe name>.launch.json`.
-
-    `tables.case_safe_names` maps a product to its case-safe name when the name differs from the product key.
-    """
-    community = _community_product(tables, product)
-    case_safe_names = community.case_safe_names if community != None else tables.case_safe_names
-    build_package = community.build_package if community != None else tables.build_package
-    name = case_safe_names.get(product, product)
-    return "%s/dist-launch:%s.launch.json" % (build_package, name)
+    launcher = _launch_launcher(launch)
+    return vm_options_file_name(os, launcher.base_file_name, launcher.language_server)
 
 def _launch_destinations(plan, os):
     """The destinations of the launch files, as `struct(vm_options, product_info, build_txt, frontend_vm_options)`.
@@ -418,8 +450,8 @@ def _launch_destinations(plan, os):
     with the name of `_vm_options_file_name`. `product_info_destination` and `build_txt_destination` state the paths of
     `product-info.json` and `build.txt`. `frontend_vm_options` is `None` for a product without an embedded frontend.
     """
-    frontend_vmoptions = getattr(plan.launch, "frontend_vmoptions", None)
-    language_server = plan.launch.launcher.language_server
+    frontend_vmoptions = _frontend_vmoptions(plan.launch)
+    language_server = _launch_launcher(plan.launch).language_server
     return struct(
         vm_options = "bin/" + _vm_options_file_name(plan.launch, os),
         product_info = product_info_destination(os, language_server),
@@ -458,10 +490,17 @@ def _env_var_base_name(launch, program_args):
     The launcher selects a custom command from the first program argument. A command can state a base of its own, such
     as `JETBRAINS_CLIENT` for `ijLight`. Any other row gets the base of the product.
     """
-    commands = getattr(launch, "command_env_var_base_names", {})
+    commands = getattr(launch, "command_env_var_base_names", None)
+    if commands == None:
+        commands = {}
+        for cmd in launch.model.get("customCommands", []):
+            base = cmd.get("envVarBaseName")
+            if base:
+                for name in cmd.get("commands", []):
+                    commands[name] = base
     if program_args and program_args[0] in commands:
         return commands[program_args[0]]
-    return launch.env_var_base_name
+    return getattr(launch, "env_var_base_name", None) or launch.model["envVarBaseName"]
 
 def _component_suffix(component_name):
     """The target suffix of a platform component, `<platform set>_<suffix>`."""
@@ -725,7 +764,7 @@ def _platform_set(tables, product, name, target_platform, visibility, installer 
         # path from the core classpath of the platform payload. A modular-loader launch states `platform-loader.jar`
         # in the model.
         files = name + "_product_files"
-        frontend_vmoptions = getattr(plan.launch, "frontend_vmoptions", None)
+        frontend_vmoptions = _frontend_vmoptions(plan.launch)
 
         # The macOS app: `Info.plist`, the strings files and the icons that the action writes. The plan states the icons
         # for a product with an app. A product without one gets no macOS app files.
@@ -746,7 +785,7 @@ def _platform_set(tables, product, name, target_platform, visibility, installer 
         # `LinuxDistributionBuilder.copyFilesForOsDistribution` also writes its launcher script into the Linux home. The
         # base file name of the script comes from the plan of the frontend.
         frontend = _embedded_frontend_launchers(tables, plan)
-        frontend_base_file_name = frontend.plan.launch.launcher.base_file_name if frontend else None
+        frontend_base_file_name = _launch_launcher(frontend.plan.launch).base_file_name if frontend else None
 
         def home_paths(os):
             paths = dict(home_files.get(os, {}))
@@ -767,7 +806,7 @@ def _platform_set(tables, product, name, target_platform, visibility, installer 
         # The Windows launchers that the action patches, below `<files>/` at their paths in the distribution. The launcher
         # archive gives the template on a Windows platform only, so the action writes the outputs empty on another one. The
         # icon of the launchers is the Windows icon of the home, `bin/<base>.ico` of `icons`.
-        windows_launchers = {entry.kind: entry for entry in _windows_launchers(plan.launch.launcher)}
+        windows_launchers = {entry.kind: entry for entry in _windows_launchers(_launch_launcher(plan.launch))}
 
         def windows_template(kind, launchers = windows_launchers):
             entry = launchers.get(kind)
@@ -783,7 +822,7 @@ def _platform_set(tables, product, name, target_platform, visibility, installer 
         frontend_icon = None
         frontend_info = None
         if frontend_launchers:
-            frontend_icon_path = "bin/%s.ico" % frontend.plan.launch.launcher.base_file_name
+            frontend_icon_path = "bin/%s.ico" % _launch_launcher(frontend.plan.launch).base_file_name
             frontend_icon = getattr(frontend.plan.launch, "icons", {}).get("windows", {}).get(frontend_icon_path)
             if frontend_icon == None:
                 fail("%s: the plan of the embedded frontend %s names no Windows icon %s" % (product, frontend.product, frontend_icon_path))
@@ -795,12 +834,30 @@ def _platform_set(tables, product, name, target_platform, visibility, installer 
             for icon_name, labels in mac_bundle.icons.items()
         } if mac_bundle else {}
 
+        launch_model_target = name + "_launch_model"
+        dist_launch_model(
+            name = launch_model_target,
+            out = name + ".launch.json",
+            content = json.encode_indent(expand_launch_model(plan.launch.model), indent = "  ") + "\n",
+            tags = ["manual"],
+        )
+
+        third_party_libraries_target = None
+        if installer:
+            third_party_libraries_target = name + "_third_party_libraries"
+            dist_third_party_libraries_table(
+                name = third_party_libraries_target,
+                out = name + ".third-party-libraries.json",
+                content = json.encode_indent(plan.third_party_library_keys, indent = "  ") + "\n",
+                tags = ["manual"],
+            )
+
         # The attributes of the product files target whose outputs are below `files`.
         def product_files_attrs(files):
             host_app_info = getattr(application_info, "host", None)
             return dict(
                 tags = ["manual"],
-                model = _launch_model(tables, product),
+                model = ":" + launch_model_target,
                 application_info = from_half(application_info.source),
                 host_application_info = from_half(host_app_info) if host_app_info else None,
                 replacements = [from_half(r) for r in getattr(application_info, "replacements", [])],
@@ -814,7 +871,7 @@ def _platform_set(tables, product, name, target_platform, visibility, installer 
                 frontend_vmoptions = files + "/frontend.vmoptions" if frontend_vmoptions else None,
                 platform_payload = None if _modular_loader(tables, product) else ":" + name + "_platform_payload",
                 runtime_module_repository = installer,
-                third_party_libraries = "%s/dist-launch:%s.third-party-libraries.json" % (half_build_package, half_case_safe_names.get(product, product)) if installer else None,
+                third_party_libraries = ":" + third_party_libraries_target if third_party_libraries_target else None,
                 third_party_libraries_catalog = "%s/dist-launch:third-party-libraries.catalog.json" % half_build_package if installer else None,
                 # The plan states a shared base list plus the own declarations of the product, so the list is sorted here.
                 library_declarations = sorted([from_half(d) for d in plan.third_party_libraries]) if installer else [],
@@ -837,7 +894,7 @@ def _platform_set(tables, product, name, target_platform, visibility, installer 
                 frontend_windows_console_launcher_out = windows_out("console", files, frontend_launchers),
                 frontend_application_info = frontend_info.source if frontend_info else None,
                 frontend_replacements = getattr(frontend_info, "replacements", []) if frontend_info else [],
-                frontend_product_code = frontend.plan.launch.product_code if frontend_info else "",
+                frontend_product_code = _launch_product_code(frontend.plan.launch) if frontend_info else "",
                 frontend_base_file_name = frontend_base_file_name,
                 frontend_windows_launcher_icon = frontend_icon.release if frontend_icon else None,
                 frontend_windows_launcher_eap_icon = frontend_icon.eap if frontend_icon else None,
@@ -890,7 +947,7 @@ def _platform_set(tables, product, name, target_platform, visibility, installer 
         # `lib/build-marker-<product code>-<build number>` of a Linux distribution, with the `ide_build_number` flag only.
         # The plan generator loads this package before it writes the product code, so a plan without it gets no marker.
         build_marker = files + "_build_marker"
-        product_code = getattr(plan.launch, "product_code", None)
+        product_code = _launch_product_code(plan.launch)
         if product_code:
             ide_build_marker(name = build_marker, product_code = product_code, tags = ["manual"])
 
@@ -911,7 +968,7 @@ def _platform_set(tables, product, name, target_platform, visibility, installer 
             files = per_platform(placed),
             executable_files = per_platform(placed_executables),
             directory_files = per_platform(directory_files),
-            main_class = plan.launch.main_class,
+            main_class = _launch_main_class(plan.launch),
         )
 
     def assets_component():
@@ -922,13 +979,14 @@ def _platform_set(tables, product, name, target_platform, visibility, installer 
         # The product files action patches the Windows launchers, see `product_files_component`.
         frontend = _embedded_frontend_launchers(tables, plan)
         frontend_launchers = frontend.launchers if frontend else []
+        launcher = _launch_launcher(plan.launch)
         windows_launcher_sources = {
             entry.path: ":%s_product_files/%s" % (name, entry.path)
-            for entry in _windows_launchers(plan.launch.launcher) + frontend_launchers
+            for entry in _windows_launchers(launcher) + frontend_launchers
         }
 
         def platform_files(platform):
-            launchers = _launcher_files(plan.launch.launcher, platform, windows_launcher_sources, frontend_launchers)
+            launchers = _launcher_files(launcher, platform, windows_launcher_sources, frontend_launchers)
             assets = [
                 struct(source = from_half(entry.source), path = entry.path, executable = entry.executable)
                 for entry in getattr(plan, "platform_assets", {}).get(platform, [])
@@ -952,9 +1010,11 @@ def _platform_set(tables, product, name, target_platform, visibility, installer 
         # product archive tree of a bundled plugin selects for the product, which states `allow_empty = True`. A Windows
         # target reads no executable list, as for the runtime.
         archive_trees = {}
+        platform_archives_map = getattr(plan, "platform_archives", {})
+        shared_archive_trees = platform_archives_map.get("all", [])
         for platform in [target_platform] if target_platform else HOST_PLATFORMS:
             trees = {}
-            for index, tree in enumerate(getattr(plan, "platform_archives", {}).get(platform, [])):
+            for index, tree in enumerate(shared_archive_trees + platform_archives_map.get(platform, [])):
                 tree_name = "%s_archive_tree_%s_%d" % (name, platform, index)
                 repository = "@%s//:" % tree.repository
                 listed = platform_parts(platform).os != "windows"
@@ -1169,7 +1229,7 @@ def _home_prefix(plan, target_platform):
 
     `home_prefix` of `dist_product_files.bzl` states the rule. It is `Contents` for a macOS app.
     """
-    language_server = plan.launch.launcher.language_server
+    language_server = _launch_launcher(plan.launch).language_server
     if target_platform:
         return home_prefix(platform_parts(target_platform).os, language_server)
     return select({
@@ -1329,7 +1389,7 @@ def _declare_run_launcher(
         dist = "//%s:%s_dist_launch" % (native.package_name(), distribution),
         vm_options = {os: destination.vm_options for os, destination in destinations.items()},
         product_info = {os: destination.product_info for os, destination in destinations.items()},
-        launcher = _launcher_destinations(plan.launch.launcher),
+        launcher = _launcher_destinations(_launch_launcher(plan.launch)),
         env_var_base_name = _env_var_base_name(plan.launch, program_args),
         runtime_module_repository = runtime_module_repository and not _modular_loader(tables, product),
         jvm_flags = jvm_flags,
@@ -1346,10 +1406,71 @@ def _launch_assembles_test(name, rows, tags):
         targets = rows,
     )
 
+def _dist_distributions_index_impl(ctx):
+    out = ctx.actions.declare_file(ctx.attr.out)
+    ctx.actions.write(output = out, content = ctx.attr.content)
+    return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out]))]
+
+_dist_distributions_index = rule(
+    implementation = _dist_distributions_index_impl,
+    doc = "Writes the dev distribution index (`dist-distributions.json`) from generated Starlark tables.",
+    attrs = {
+        "out": attr.string(mandatory = True),
+        "content": attr.string(mandatory = True),
+    },
+)
+
+def _dist_distributions_index_json(tables, groups, catalogues):
+    """Synthesizes `dist-distributions.json` from `DEV_RUN_CONFIGURATIONS`, `DIST_PLUGIN_COMPONENTS`, and `DIST_PLANS`."""
+    distributions = []
+    shared_by_product = {}
+    for name in sorted(groups.keys()):
+        group = groups[name]
+        additional = list(group.additional_modules)
+        rmr = group.runtime_module_repository
+        product = group.product
+        key = (len(additional), 1 if rmr else 0, name)
+        if product not in shared_by_product or key < shared_by_product[product][0]:
+            shared_by_product[product] = (key, name)
+        distributions.append({
+            "name": name,
+            "label": "//%s:%s_dist" % (native.package_name(), name),
+            "product": product,
+            "additionalModules": additional,
+            "runtimeModuleRepository": rmr,
+        })
+
+    products = {}
+    for product in sorted(shared_by_product.keys()):
+        catalogue = catalogues[product]
+        bundled_modules = []
+        platform_bundled = {}
+        for entry in catalogue.bundled:
+            if entry.labels == None or len(entry.labels) == len(HOST_PLATFORMS):
+                bundled_modules.append(entry.main_module)
+            else:
+                platform_bundled[entry.main_module] = sorted(entry.labels.keys())
+        products[product] = {
+            "bundledModules": sorted(bundled_modules),
+            "platformBundledModules": {m: platform_bundled[m] for m in sorted(platform_bundled.keys())},
+            "modularLoader": _modular_loader(tables, product),
+            "shared": shared_by_product[product][1],
+        }
+
+    return json.encode_indent(
+        {
+            "generatedBy": "//%s:dist_distributions_index" % native.package_name(),
+            "products": products,
+            "distributions": distributions,
+        },
+        indent = "    ",
+    ) + "\n"
+
 def _run_configurations(tables, rows):
     """The launchers of `DEV_RUN_CONFIGURATIONS`. The factory result documents it as `run_configurations`."""
+    groups = _distribution_groups(rows)
     catalogues = {}
-    for distribution, group in _distribution_groups(rows).items():
+    for distribution, group in groups.items():
         product = group.product
         additional_modules = group.additional_modules
         runtime_module_repository = group.runtime_module_repository
@@ -1382,6 +1503,12 @@ def _run_configurations(tables, rows):
                 compile_clion_backend_before_run = getattr(row, "compile_clion_backend_before_run", False),
                 visibility = None,
             )
+    _dist_distributions_index(
+        name = "dist_distributions_index",
+        out = "dist-distributions.json",
+        content = _dist_distributions_index_json(tables, groups, catalogues),
+        visibility = ["//visibility:public"],
+    )
 
 def _run_configuration(
         tables,

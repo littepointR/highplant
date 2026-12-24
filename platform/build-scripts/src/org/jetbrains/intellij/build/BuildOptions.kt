@@ -298,11 +298,6 @@ data class BuildOptions(
      */
     const val FUS_METADATA_BUNDLE_STEP: String = "fus_metadata_bundle_step"
 
-    /**
-     * @see org.jetbrains.intellij.build.impl.support.RepairUtilityBuilder
-     */
-    const val REPAIR_UTILITY_BUNDLE_STEP: String = "repair_utility_bundle_step"
-
     const val DOC_AUTHORING_ASSETS_STEP: String = "doc_authoring_assets"
 
     /**
@@ -447,6 +442,11 @@ data class BuildOptions(
    * Specifies for which arch distributions should be built. `null` means all.
    */
   var targetArch: JvmArchitecture? = null
+
+  /**
+   * Specifies for which arch the Windows `.exe` installer should be built. `null` means each arch that [targetArch] allows.
+   */
+  var windowsExeInstallerArch: JvmArchitecture? = null
 
   fun setTargetOsAndArchToCurrent() {
     targetOs = persistentListOf(OsFamily.currentOs)
@@ -644,8 +644,6 @@ private fun computeInitialBuiltStepsToSkip(isInDevelopmentMode: Boolean): Set<St
     result.add(BuildOptions.MAC_NOTARIZE_STEP)
     result.add(BuildOptions.WIN_SIGN_STEP)
   }
-  // repair utility is unbundled for all IDEs
-  result.add(BuildOptions.REPAIR_UTILITY_BUNDLE_STEP)
   // IJI-1070
   result.add(BuildOptions.LIBRARY_URL_CHECK_STEP)
   // IJI-725

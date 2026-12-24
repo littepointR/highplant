@@ -75,8 +75,8 @@ internal fun getPathMapper(project: Project,
  */
 internal suspend fun findPythonSdkAndModule(moduleOrProject: ModuleOrProject): Pair<PythonInterpreter?, ModuleOrProject> {
   val target = when (moduleOrProject) {
-    is ModuleOrProject.ModuleAndProject -> moduleOrProject
-    is ModuleOrProject.ProjectOnly -> findPyProjectToStartConsole(moduleOrProject.project)?.let { ModuleOrProject.ModuleAndProject(it) }
+    is ModuleOrProject.ModuleAndProject, is ModuleOrProject.PyProjectWithoutModule -> moduleOrProject
+    is ModuleOrProject.ProjectOnly -> findPyProjectToStartConsole(moduleOrProject.project)?.asModuleOrProject
                                       ?: moduleOrProject
   }
   return target.findPyProject()?.getInterpreter() to target
@@ -88,7 +88,7 @@ internal fun toModuleOrProject(project: Project, module: Module?): ModuleOrProje
 
 /** [ModuleOrProject] for [pyProject] when it is not `null`, and for [project] otherwise. */
 internal fun consoleTargetOf(project: Project, pyProject: PyProject?): ModuleOrProject =
-  pyProject?.let { ModuleOrProject.ModuleAndProject(it) } ?: project.asModuleOrProject
+  pyProject?.asModuleOrProject ?: project.asModuleOrProject
 
 @ApiStatus.Internal
 fun constructPyPathAndWorkingDirCommand(pythonPath: MutableCollection<Function<TargetEnvironment, String>>,
@@ -162,11 +162,8 @@ fun isConsoleView(file: VirtualFile): Boolean {
 }
 
 internal fun getPythonConsoleData(element: ASTNode?): PythonConsoleData? {
-  if (element == null || element.psi == null || element.psi.containingFile == null) {
-    return null
-  }
-  val file = PydevConsoleRunnerImpl.getConsoleFile(element.psi.containingFile) ?: return null
-  return file.getUserData(PyConsoleUtil.PYTHON_CONSOLE_DATA)
+  val file = element?.psi?.containingFile ?: return null
+  return PythonConsoleData.of(file)
 }
 
 internal fun getConsoleInterpreter(element: PsiElement): PythonInterpreter? {
@@ -175,7 +172,7 @@ internal fun getConsoleInterpreter(element: PsiElement): PythonInterpreter? {
 }
 
 @ApiStatus.Internal
-suspend fun getModuleToStartConsole(project: Project): Module? = findPyProjectToStartConsole(project)?.residesOnModule
+suspend fun getModuleToStartConsole(project: Project): Module? = findPyProjectToStartConsole(project)?.platformModule
 
 private suspend fun findPyProjectToStartConsole(project: Project): PyProject? {
   val selectedFile = readAction { FileEditorManager.getInstance(project).selectedFiles.firstOrNull() }

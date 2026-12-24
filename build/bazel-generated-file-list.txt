@@ -422,6 +422,7 @@ json/backend/tests/testFramework intellij.json.testFramework
 json/networknt.wrapper intellij.json.networknt.wrapper
 json/networknt.wrapper/tests intellij.json.networknt.wrapper.tests
 json/plugin intellij.json.plugin
+json/schema intellij.json.schema
 json/spellchecker intellij.json.spellchecker
 json/structureView intellij.json.structureView
 json/syntax intellij.json.syntax
@@ -2104,6 +2105,7 @@ plugins/yaml intellij.yaml intellij.yaml.tests
 plugins/yaml/backend intellij.yaml.backend intellij.yaml.backend.tests
 plugins/yaml/backend/tests/exploratory intellij.yaml.backend.tests.exploratory
 plugins/yaml/plugin intellij.yaml.plugin
+plugins/yaml/schema intellij.yaml.schema
 plugins/yaml/spellchecker intellij.yaml.spellchecker
 plugins/yaml/syntax intellij.yaml.syntax
 python intellij.pycharm.community intellij.pycharm.community.customization intellij.pycharm.community.main intellij.python.bundledPyiStubs intellij.python.common.testFramework intellij.python.community.impl intellij.python.community.impl.tests intellij.python.community.plugin.main intellij.python.community.plugin.modules intellij.python.community.tests intellij.python.helpers intellij.python.helpers.tests intellij.python.pydev
@@ -2119,6 +2121,7 @@ python/common intellij.python.community.common
 python/conda intellij.python.community.impl.conda
 python/conda/common intellij.python.community.impl.conda.common
 python/conda/frontend intellij.python.community.impl.conda.frontend
+python/conda/jsonSchema intellij.python.community.impl.conda.jsonSchema
 python/conda/tests intellij.python.community.impl.conda.tests
 python/dbt/common intellij.python.dbt.common
 python/django/common intellij.python.django.common
@@ -2215,6 +2218,7 @@ python/python-pytools-runtime/backend intellij.python.pytools.backend.runtime
 python/python-pytools/backend intellij.python.pytools.backend
 python/python-pytools/common intellij.python.pytools.common
 python/python-pytools/frontend intellij.python.pytools.frontend
+python/python-pytools/rpc.backend intellij.python.pytools.rpc.backend
 python/python-pytools/tests intellij.python.pytools.tests
 python/python-refactoring intellij.python.refactoring
 python/python-requirements/backend intellij.python.requirements.backend
@@ -2230,6 +2234,7 @@ python/python-sdk-configurator/backend intellij.python.sdkConfigurator.backend
 python/python-sdk/backend intellij.python.sdk.backend
 python/python-sdk/common intellij.python.sdk.common
 python/python-sdk/frontend intellij.python.sdk.frontend
+python/python-sdk/rpc.backend intellij.python.sdk.rpc.backend
 python/python-sdk/tests intellij.python.sdk.tests
 python/python-sdk/tests/env intellij.python.sdk.tests.env
 python/python-source-roots intellij.python.sourceRoots
@@ -2317,13 +2322,13 @@ tools/intellij.tools.ide.starter.product.gateway intellij.tools.ide.starter.prod
 tools/intellij.tools.ide.starter.product.goland intellij.tools.ide.starter.product.goland
 tools/intellij.tools.ide.starter.product.idea.community intellij.tools.ide.starter.product.idea.community
 tools/intellij.tools.ide.starter.product.idea.ultimate intellij.tools.ide.starter.product.idea.ultimate
-tools/intellij.tools.ide.starter.product.jetbrains.light intellij.tools.ide.starter.product.jetbrains.light
 tools/intellij.tools.ide.starter.product.phpstorm intellij.tools.ide.starter.product.phpstorm
 tools/intellij.tools.ide.starter.product.pycharm intellij.tools.ide.starter.product.pycharm
 tools/intellij.tools.ide.starter.product.pycharm.community intellij.tools.ide.starter.product.pycharm.community
 tools/intellij.tools.ide.starter.product.rider intellij.tools.ide.starter.product.rider
 tools/intellij.tools.ide.starter.product.rubymine intellij.tools.ide.starter.product.rubymine
 tools/intellij.tools.ide.starter.product.rustrover intellij.tools.ide.starter.product.rustrover
+tools/intellij.tools.ide.starter.product.unified.ide intellij.tools.ide.starter.product.unified.ide
 tools/intellij.tools.ide.starter.product.webstorm intellij.tools.ide.starter.product.webstorm
 tools/intellij.tools.ide.starter/testSrc intellij.tools.ide.starter.tests
 tools/intellij.tools.ide.starter/testSrc/testFramework intellij.tools.ide.starter.testFramework

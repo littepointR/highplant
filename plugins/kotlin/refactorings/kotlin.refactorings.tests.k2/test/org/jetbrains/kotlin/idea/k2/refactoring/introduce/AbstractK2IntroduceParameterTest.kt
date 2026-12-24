@@ -3,6 +3,9 @@ package org.jetbrains.kotlin.idea.k2.refactoring.introduce
 
 import com.intellij.openapi.application.runReadAction
 import com.intellij.openapi.projectRoots.Sdk
+import com.intellij.psi.PsiExpression
+import com.intellij.psi.PsiLocalVariable
+import com.intellij.refactoring.introduceParameter.IntroduceParameterProcessor
 import com.intellij.testFramework.fixtures.JavaCodeInsightTestFixture
 import org.jetbrains.kotlin.analysis.api.permissions.KaAllowAnalysisOnEdt
 import org.jetbrains.kotlin.analysis.api.permissions.allowAnalysisOnEdt
@@ -48,7 +51,12 @@ abstract class AbstractK2IntroduceParameterTest {
     }
 
     protected fun doIntroduceJavaParameterTest(path: String) {
-        doIntroduceJavaParameterTest(fixture, path, DESCRIPTOR.sdk)
+        doIntroduceJavaParameterTest(fixture, path, DESCRIPTOR.sdk, ::introduceJavaParameter)
+    }
+
+    /** Runs the refactoring that [processor] is built for. A twin test runs it on another engine, which needs [expression] and [localVariable]. */
+    protected open fun introduceJavaParameter(processor: IntroduceParameterProcessor, expression: PsiExpression?, localVariable: PsiLocalVariable?) {
+        processor.run()
     }
 
     @AfterEach
@@ -65,7 +73,7 @@ abstract class AbstractK2IntroduceParameterTest {
 /**
  * Introduces a parameter for the selection in the main file [path], and compares the result with the expected files.
  * When [asLambda] is `true`, the parameter is a lambda. The `// TARGET:` directive marks the target declaration.
- * The `// SINGLE_REPLACE` and `// WITH_DEFAULT_VALUE:` directives configure the parameter.
+ * The `// SINGLE_REPLACE`, `// WITH_DEFAULT_VALUE:` and `// NAME:` directives configure the parameter.
  */
 @OptIn(KaAllowAnalysisOnEdt::class)
 private fun doIntroduceKotlinParameterTest(fixture: JavaCodeInsightTestFixture, path: String, sdk: Sdk?, asLambda: Boolean) {
@@ -77,8 +85,10 @@ private fun doIntroduceKotlinParameterTest(fixture: JavaCodeInsightTestFixture, 
             override fun configure(descriptor: IntroduceParameterDescriptor<KtNamedDeclaration>): IntroduceParameterDescriptor<KtNamedDeclaration> = with(descriptor) {
                 val singleReplace = InTextDirectivesUtils.isDirectiveDefined(fileText, "// SINGLE_REPLACE")
                 val withDefaultValue = InTextDirectivesUtils.getPrefixedBoolean(fileText, "// WITH_DEFAULT_VALUE:") ?: true
+                val name = InTextDirectivesUtils.findStringWithPrefixes(fileText, "// NAME:") ?: newParameterName
 
                 copy(
+                    newParameterName = name,
                     occurrencesToReplace = if (singleReplace) listOf(originalOccurrence) else occurrencesToReplace,
                     withDefaultValue = withDefaultValue
                 )

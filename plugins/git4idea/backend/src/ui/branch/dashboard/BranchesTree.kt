@@ -5,6 +5,7 @@ import com.intellij.dvcs.DvcsUtil
 import com.intellij.dvcs.branch.GroupingKey
 import com.intellij.dvcs.repo.repositoryId
 import com.intellij.dvcs.ui.VcsRepositoryIconsProvider
+import com.intellij.icons.AllIcons
 import com.intellij.ide.dnd.TransferableList
 import com.intellij.ide.dnd.aware.DnDAwareTree
 import com.intellij.ide.util.treeView.TreeState
@@ -39,6 +40,7 @@ import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.SmartExpander
 import com.intellij.ui.hover.TreeHoverListener
 import com.intellij.ui.speedSearch.SpeedSearchSupply
+import com.intellij.ui.tree.sections.SECTION_TREE_ICON_TEXT_GAP
 import com.intellij.ui.treeStructure.Tree
 import com.intellij.util.containers.FList
 import com.intellij.util.text.matching.MatchedFragment
@@ -69,9 +71,11 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.NonNls
+import org.jetbrains.annotations.VisibleForTesting
 import java.awt.Dimension
 import java.awt.Graphics
 import java.awt.GraphicsEnvironment
+import java.awt.Insets
 import java.awt.datatransfer.Transferable
 import java.awt.event.KeyEvent
 import java.util.function.Supplier
@@ -80,10 +84,14 @@ import javax.swing.JTree
 import javax.swing.TransferHandler
 import javax.swing.event.TreeExpansionEvent
 import javax.swing.event.TreeExpansionListener
+import javax.swing.tree.TreePath
 
 internal class BranchesTreeComponent(project: Project) : DnDAwareTree() {
 
   var searchField: SearchTextField? = null
+
+  /** The look of the project rows, see [BranchesTreeProjectRows]. It is `null` until [installProjectRows]. */
+  private var projectRows: BranchesTreeProjectRows? = null
 
   init {
     putClientProperty(AUTO_SELECT_ON_MOUSE_PRESSED, false)
@@ -105,6 +113,14 @@ internal class BranchesTreeComponent(project: Project) : DnDAwareTree() {
 
     private val incomingLabel = GitIncomingOutgoingUi.createIncomingLabel()
     private val outgoingLabel = GitIncomingOutgoingUi.createOutgoingLabel()
+    private val defaultIpad: Insets = ipad
+    private val defaultIconTextGap: Int = iconTextGap
+
+    /** The gap above the row, see [BranchesTreeProjectRows.topInset]. */
+    private var topInset = 0
+
+    /** The base height excludes the inner padding, so the gap in the padding must come back here. */
+    override fun getMinHeight(): Int = super.getMinHeight() + topInset
 
     override fun customizeCellRenderer(
       tree: JTree,
@@ -117,6 +133,7 @@ internal class BranchesTreeComponent(project: Project) : DnDAwareTree() {
     ) {
       if (value !is BranchTreeNode) return
       val descriptor = value.getNodeDescriptor()
+      customizeProjectRow(tree, value, descriptor)
 
       icon = when (descriptor) {
         is BranchNodeDescriptor.Ref -> GitBranchesTreeIconProvider.forRef(
@@ -128,12 +145,21 @@ internal class BranchesTreeComponent(project: Project) : DnDAwareTree() {
         is BranchNodeDescriptor.Group, is BranchNodeDescriptor.RemoteGroup -> GitBranchesTreeIconProvider.forGroup()
           is BranchNodeDescriptor.Repository ->
             VcsRepositoryIconsProvider.getInstance(descriptor.repository.project).getIcon(descriptor.repository.repositoryId())
+        is BranchNodeDescriptor.Project -> projectRows?.projectRowIcon(tree, row, leaf, expanded, selected) ?: AllIcons.Nodes.Folder
         else -> null
       }
 
       append(value.getNodeDescriptor().displayName, SimpleTextAttributes.REGULAR_ATTRIBUTES, true)
 
       val refInfo = (descriptor as? BranchNodeDescriptor.Ref)?.refInfo
+      // The renderer is shared by the rows, so each row sets its own tooltip, also when it has none.
+      toolTipText = when {
+        descriptor is BranchNodeDescriptor.Project -> descriptor.group.location
+        refInfo is BranchInfo && refInfo.isLocalBranch ->
+          BranchPresentation.getTooltip(getBranchesTooltipData(refInfo.branchName, BranchesTreeSelection.getSelectedRepositories(value)))
+        else -> null
+      }
+
       if (refInfo != null) {
         val repositoryGrouping = settings.branchSettings.isGroupingEnabled(GroupingKey.GROUPING_BY_REPOSITORY)
         if (!repositoryGrouping && refInfo.repositories.size < repositoryManager.repositories.size) {
@@ -142,10 +168,6 @@ internal class BranchesTreeComponent(project: Project) : DnDAwareTree() {
       }
 
       if (refInfo is BranchInfo) {
-        toolTipText =
-          if (refInfo.isLocalBranch) BranchPresentation.getTooltip(getBranchesTooltipData(refInfo.branchName, BranchesTreeSelection.getSelectedRepositories(value)))
-          else null
-
         val incomingOutgoingState = refInfo.incomingOutgoingState
         GitIncomingOutgoingUi.updateIncomingCommitLabel(incomingLabel, incomingOutgoingState)
         GitIncomingOutgoingUi.updateOutgoingCommitLabel(outgoingLabel, incomingOutgoingState)
@@ -160,6 +182,30 @@ internal class BranchesTreeComponent(project: Project) : DnDAwareTree() {
         outgoingLabel.isVisible = false
         tree.toolTipText = null
       }
+    }
+
+    /**
+     * Sets the gap above a project row and the icon-text gap of the look of project rows, see [BranchesTreeProjectRows].
+     * Each other row gets the padding of the renderer back, because the renderer is shared by the rows.
+     */
+    private fun customizeProjectRow(tree: JTree, node: BranchTreeNode, descriptor: BranchNodeDescriptor) {
+      val look = projectRows?.takeIf { it.isOn }
+      // The tree UI measures a row before the row has a number, so the row number cannot give the path.
+      val root = tree.model?.root
+      topInset = if (look != null && descriptor is BranchNodeDescriptor.Project && root != null) look.topInset(TreePath(arrayOf(root, node))) else 0
+      if (descriptor is BranchNodeDescriptor.Project) {
+        descriptor.rowHeightEstimate = if (look != null) JBUI.CurrentTheme.Tree.rowHeight() + topInset else 0
+      }
+      if (look == null) {
+        ipad = defaultIpad
+        iconTextGap = defaultIconTextGap
+        return
+      }
+      // The painter of the look places the renderer, so the renderer adds no padding on the left.
+      // Not `JBUI.insets`: these values are scaled already.
+      ipad = Insets(defaultIpad.top + topInset, 0, defaultIpad.bottom, defaultIpad.right)
+      // The scale can change after the renderer was made.
+      iconTextGap = JBUI.scale(SECTION_TREE_ICON_TEXT_GAP)
     }
 
     override fun calcFocusedState() = super.calcFocusedState() || searchField?.textEditor?.hasFocus() ?: false
@@ -196,6 +242,22 @@ internal class BranchesTreeComponent(project: Project) : DnDAwareTree() {
   }
 
   override fun hasFocus() = super.hasFocus() || searchField?.textEditor?.hasFocus() ?: false
+
+  /** Gives the project rows of a workspace of several projects their look, see [BranchesTreeProjectRows]. */
+  fun installProjectRows(parentDisposable: Disposable) {
+    projectRows = BranchesTreeProjectRows(this, parentDisposable)
+  }
+
+  override fun paintComponent(g: Graphics) {
+    super.paintComponent(g)
+    projectRows?.paintGaps(g)
+  }
+
+  override fun updateUI() {
+    super.updateUI()
+    // The superclass constructor calls it before the look exists.
+    if (projectRows != null && projectRows!!.isOn) projectRows!!.applyRowHeight()
+  }
 
   fun getSelection(): BranchesTreeSelection = BranchesTreeSelection(selectionPaths)
 
@@ -238,6 +300,7 @@ internal abstract class FilteringBranchesTreeBase(val model: BranchesTreeModel, 
     when (nodeDescriptor) {
       is BranchNodeDescriptor.Ref -> nodeDescriptor.refInfo.refName
       is BranchNodeDescriptor.Repository -> nodeDescriptor.displayName
+      is BranchNodeDescriptor.Project -> nodeDescriptor.displayName
       is BranchNodeDescriptor.RemoteGroup -> nodeDescriptor.remote.name
       is BranchNodeDescriptor.Group -> nodeDescriptor.displayName
       else -> null // Note that nodes with null text are always matched while filtering the tree
@@ -334,15 +397,22 @@ internal class FilteringBranchesTree(
 
   private fun updateTree() {
     runPreservingTreeState {
-      searchModel.updateStructure()
+      // The update clears the selection, and that is no action of the user.
+      applyingTreeState { searchModel.updateStructure() }
     }
   }
 
+  /**
+   * Keeps the expanded rows and the selection over [runnable]. A rebuild that adds or removes the project rows gives a
+   * new layout, and the tree then starts from its default rows: [TreeState] finds a missing row by its index, so the
+   * state of one layout selects unrelated refs in the other one.
+   */
   private fun runPreservingTreeState(runnable: () -> Unit) {
+    val hadProjectRows = BranchesProjectGroups.hasProjectRows(tree)
     if (Registry.`is`("git.branches.panel.persist.tree.state")) {
       val treeState = if (restoreInitialTreeState) treeStateHolder.getInitialTreeState() else TreeState.createOn(tree, root)
       runnable()
-      if (treeState != null) {
+      if (treeState != null && !isNewLayout(hadProjectRows)) {
         applyTreeState(treeState)
       }
       else {
@@ -351,24 +421,57 @@ internal class FilteringBranchesTree(
     }
     else {
       runnable()
-      if (restoreInitialTreeState) {
+      if (restoreInitialTreeState || isNewLayout(hadProjectRows)) {
         initDefaultTreeExpandState()
       }
     }
   }
 
+  /** The first rows of the tree are no new layout, so they take the saved state. */
+  private fun isNewLayout(hadProjectRows: Boolean): Boolean =
+    !restoreInitialTreeState && hadProjectRows != BranchesProjectGroups.hasProjectRows(tree)
+
   private fun applyTreeState(treeState: TreeState) {
-    isApplyingTreeState = true
-    try {
+    applyingTreeState {
       tree.clearSelection()
       treeState.applyTo(tree)
+    }
+  }
+
+  /** Runs [action], which changes the rows or the selection for the tree and not for the user. */
+  private inline fun applyingTreeState(action: () -> Unit) {
+    isApplyingTreeState = true
+    try {
+      action()
     }
     finally {
       isApplyingTreeState = false
     }
   }
 
+  /**
+   * Expands the rows of a tree with no saved state: each row, or only the row of the active project when the tree shows
+   * project rows.
+   *
+   * The projects of a workspace open one by one, so the first rebuilds can lack the row of the active project. The host
+   * then keeps [restoreInitialTreeState], and a later rebuild expands that row.
+   */
   private fun initDefaultTreeExpandState() {
+    if (!BranchesProjectGroups.isHost(project)) {
+      expandByDefault()
+      return
+    }
+    applyingTreeState {
+      if (!BranchesProjectGroups.hasProjectRows(tree)) {
+        expandByDefault()
+      }
+      else if (BranchesProjectGroups.expandActiveProjectRow(project, tree)) {
+        restoreInitialTreeState = false
+      }
+    }
+  }
+
+  private fun expandByDefault() {
     // expanding lots of nodes is a slow operation (and result is not very useful)
     if (TreeUtil.hasManyNodes(tree, 30000)) {
       TreeUtil.collapseAll(tree, 1)
@@ -488,6 +591,7 @@ private class BranchesFilteringSpeedSearch(
     filterPattern.tryEmit(pattern.orEmpty())
   }
 
+  @VisibleForTesting
   override fun refilter(pattern: String?) {
     patternChanged = pattern != lastFilteredPattern
     lastFilteredPattern = pattern

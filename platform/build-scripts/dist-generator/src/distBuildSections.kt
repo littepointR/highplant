@@ -138,7 +138,6 @@ internal class DistBuildSections private constructor(
   private val renderedResourceFilegroups = TreeMap<String, String>()
   private var resourceStatements: DistResourceStatements? = null
   private val pluginExecutionCalls = TreeMap<String, String>()
-  private val planFileExports = TreeMap<String, String>()
   private var pluginExecutionsBound = false
   private val originalDescriptorPlans = descriptorPlans.toList()
   private val descriptorDeclarations = IdentityHashMap<PluginDescriptorPlan, OwnedDescriptorPlan>()
@@ -310,6 +309,7 @@ internal class DistBuildSections private constructor(
         refusedContentModules = draft?.refusedContentModules.orEmpty(),
         index = index,
         relocatedModules = relocatedContentModuleJarCalls.keys,
+        explicitContentModuleJarModules = contentModuleJarCalls.keys,
         contentModuleJarLabel = ::contentModuleJarLabel,
       )
       ClassifiedPluginPlanEntry(entry = entry, decidesSection = decidesSection, packaging = packaging)
@@ -502,7 +502,6 @@ internal class DistBuildSections private constructor(
   fun upstreamSummary(
     productClasses: Map<String, String>,
     ownPackagePlans: DistOwnPackagePlans,
-    indexProducts: Map<String, DistIndexProduct>,
     moduleSets: List<ModuleSetData>,
   ): DistUpstreamHalf {
     return DistUpstreamHalf(
@@ -512,7 +511,6 @@ internal class DistBuildSections private constructor(
       resourceStatements = renderedResourceStatements,
       productClasses = productClasses,
       ownPackagePlans = ownPackagePlans,
-      indexProducts = indexProducts,
       moduleSets = moduleSets,
     )
   }
@@ -556,7 +554,7 @@ internal class DistBuildSections private constructor(
    * exports its plan files with `exports_files` when a call in the product package reads one. A call in the product package is not
    * bound here: the plan generator writes it into the product package, see [CrossHalfDescriptorPackages].
    */
-  fun bindPluginExecutions(rendering: DistPluginExecutionRendering, files: DistPluginPlanFiles) {
+  fun bindPluginExecutions(rendering: DistPluginExecutionRendering) {
     check(boundPluginPlanEntries != null) { "The plugin executions bind after the plugin plan entries" }
     check(!pluginExecutionsBound) { "The plugin executions are already bound" }
     for ((mainModule, call) in rendering.calls) {
@@ -567,25 +565,13 @@ internal class DistBuildSections private constructor(
       val loads = sectionLoadStatements.computeIfAbsent(mainModule) { ArrayList() }
       // A package loads each macro file in the spelling of its half.
       fun macroFile(file: String): String = index.respellLibraryLabel(file, dependentIsCommunity = isCommunity)
-      loads.add(LoadStatement(macroFile(DEV_PLUGIN_REMAINDER_RULE), listOf("dist_complex_plugin")))
-      // A product that embeds the frontend declares its helper targets beside the complex plugin call. The embedded
-      // descriptor macro reads the module-set table.
-      if (mainModule == half.embeddedFrontend?.pluginMainModule) {
-        if ("dist_embedded_product_descriptor(" in text) {
-          loads.add(LoadStatement(macroFile(DIST_EMBEDDED_PRODUCT_DESCRIPTOR_RULE), listOf("dist_embedded_product_descriptor")))
-          loads.add(LoadStatement(DIST_MODULE_SETS_BZL, listOf(DIST_MODULE_SETS_SYMBOL)))
-        }
-        if ("dist_frontend_application_info(" in text) {
-          loads.add(LoadStatement(macroFile(DIST_FRONTEND_APPLICATION_INFO_RULE), listOf("dist_frontend_application_info")))
-        }
+      val devPluginSymbols = buildList {
+        if ("dev_plugin(" in text) add("dev_plugin")
+        if ("dev_plugin_platforms(" in text) add("dev_plugin_platforms")
       }
-    }
-    for ((mainModule, fileNames) in files.exportedFiles) {
-      val call = checkNotNull(rendering.calls.get(mainModule)) { "Plugin '$mainModule' has plan files and no call" }
-      if (!call.exportsPlanFiles) continue
-      check(files.home(mainModule).exportsPlanFiles) { "Plugin '$mainModule' exports plan files outside a community plan home" }
-      check(fileNames.isNotEmpty()) { "Plugin '$mainModule' exports no plan file" }
-      planFileExports.put(mainModule, renderResourceFileExports(fileNames))
+      if (devPluginSymbols.isNotEmpty()) {
+        loads.add(LoadStatement(macroFile(DEV_PLUGIN_RULE), devPluginSymbols))
+      }
     }
     pluginExecutionsBound = true
   }
@@ -599,10 +585,10 @@ internal class DistBuildSections private constructor(
            module == half.embeddedFrontend?.descriptorModule && frontendRootDescriptorJars.isNotEmpty()
   }
 
-  /** Whether the section of [module] holds a `dist_complex_plugin` call or exports a plan file. */
+  /** Whether the section of [module] holds `dev_plugin` / `dev_plugin_platforms` calls. */
   fun ownsPluginExecution(module: String): Boolean {
     check(pluginExecutionsBound) { "The plugin executions are not bound yet" }
-    return pluginExecutionCalls.containsKey(module) || planFileExports.containsKey(module)
+    return pluginExecutionCalls.containsKey(module)
   }
 
   /**
@@ -775,11 +761,10 @@ internal class DistBuildSections private constructor(
     val filegroup = renderedResourceFilegroups.get(module)
     val section = devSections.get(module)
     val complexPluginCalls = pluginExecutionCalls.get(module)
-    val exports = planFileExports.get(module)
     val frontendRootDescriptors = frontendRootDescriptorJars.takeIf { module == half.embeddedFrontend?.descriptorModule && it.isNotEmpty() }
       ?.joinToString("\n") { it.render() }
     val statements = buildList {
-      addAll(listOfNotNull(call, filegroup, section, complexPluginCalls, exports))
+      addAll(listOfNotNull(call, filegroup, section, complexPluginCalls))
       addAll(halfStatements.statements.get(module).orEmpty())
       frontendRootDescriptors?.let(::add)
     }
@@ -1058,7 +1043,9 @@ internal class DistSectionInputs private constructor(
         buildSpan("dev sections: embedded descriptor classes") {
           embeddedFrontend.collectClasses(
             products = products,
-            embeddingProducts = allPluginRequests.filter { embeddedFrontend.packsEmbeddedFrontend(it.layout) }.mapTo(HashSet()) { it.product },
+            embeddingProducts = products.filter {
+              it.name in half.splitProducts && (it.properties as? ProductProperties)?.embeddedFrontendProperties != null
+            }.mapTo(HashSet()) { it.name },
             productOrder = half.splitProducts,
             outputProvider = outputProvider,
           )
@@ -1071,7 +1058,6 @@ internal class DistSectionInputs private constructor(
           index = index,
           outputProvider = outputProvider,
           half = half,
-          embeddedHomeOf = embeddedClasses::home,
           tolerated = { it.tier == DistPluginTier.REGISTRY },
           refusals = refusals,
         ).also { span.setAttribute("count", it.bindings.size.toLong()) }
@@ -1120,6 +1106,7 @@ internal class DistSectionInputs private constructor(
             mode = plan.mode,
             plugins = plan.plugins.filter { !leaves(plan.platformPrefix, it.mainModule) },
             productDescriptor = plan.productDescriptor,
+            embeddedProductDescriptor = plan.embeddedProductDescriptor,
             moduleSets = plan.moduleSets,
           )
         }
@@ -1169,26 +1156,34 @@ internal class DistSectionInputs private constructor(
       }
       buildSpan("dev sections: content module jar calls") {
         for (module in statements.modules) {
-          val call = statements.renderFor(module) ?: continue
-          contentModuleJarCalls.put(module, call)
-          loadStatements.computeIfAbsent(module) { ArrayList() }.add(statements.loadStatement(module))
-          // The ultimate half reuses the call of the community half when the texts are equal. It writes any other call of
-          // a community module into its product package, see `relocatedContentModuleJarCall`.
-          val relocated = isRelocatedContentModuleJarCall(module, call, upstream?.contentModuleJarCalls, index)
-          if (upstream != null && relocated) {
-            val reason = if (upstream.contentModuleJarCalls.containsKey(module)) "the community half states another call" else "the community half states no call"
-            println("relocated the content_module_jar call of $module: $reason")
-            relocatedCalls.put(module, relocatedContentModuleJarCall(module, checkNotNull(statements.computeJar(module)), index))
-          }
-          // As a plan package of this pass writes it, which is the spelling the plan files of the pass need.
-          val label = if (relocated) {
-            relocatedContentModuleJarLabel(module)
+          val jar = checkNotNull(statements.computeJar(module))
+          val label = if (jar.isTrivial) {
+            // Trivial modules need no explicit `content_module_jar` target: `content_module_jar_aspect` packs them
+            // directly from their `jvm_library` target.
+            index.dependencyLabel(module = module, dependentIsCommunity = index.planPackageIsCommunity)
+            ?: error("Module '$module' has no dependency label")
           }
           else {
-            index.contentModuleJarLabel(module = module, dependentIsCommunity = index.planPackageIsCommunity)
-            ?: error("Module '$module' gets a content_module_jar call and has no label")
+            val call = statements.renderFor(module) ?: continue
+            contentModuleJarCalls.put(module, call)
+            loadStatements.computeIfAbsent(module) { ArrayList() }.add(statements.loadStatement(module))
+            // The ultimate half reuses the call of the community half when the texts are equal. It writes any other call of
+            // a community module into its product package, see `relocatedContentModuleJarCall`.
+            val relocated = isRelocatedContentModuleJarCall(module, call, upstream?.contentModuleJarCalls, index)
+            if (upstream != null && relocated) {
+              val reason = if (upstream.contentModuleJarCalls.containsKey(module)) "the community half states another call" else "the community half states no call"
+              println("relocated the content_module_jar call of $module: $reason")
+              relocatedCalls.put(module, relocatedContentModuleJarCall(module, jar, index))
+            }
+            // As a plan package of this pass writes it, which is the spelling the plan files of the pass need.
+            if (relocated) {
+              relocatedContentModuleJarLabel(module)
+            }
+            else {
+              index.contentModuleJarLabel(module = module, dependentIsCommunity = index.planPackageIsCommunity)
+              ?: error("Module '$module' gets a content_module_jar call and has no label")
+            }
           }
-          val jar = checkNotNull(statements.computeJar(module))
           contentModuleJarLabels.put(module, DistModuleJarArtifact(
             label = label,
             canonicalArtifact = ReusableJarArtifact(module = module, recipe = snapshotDistJarRecipe(jar.recipe)),
@@ -1378,7 +1373,6 @@ private fun packagingDifference(first: DistSimplePackaging, second: DistSimplePa
 internal const val DEV_PLUGIN_TARGET_SUFFIX: String = "_dev_plugin"
 
 /** The `.bzl` file that exports `dist_complex_plugin`. The `dev` section of an ultimate complex plugin loads it. */
-internal const val DEV_PLUGIN_REMAINDER_RULE: String = "@community//platform/build-scripts/bazel-rules:dev_plugin_remainder.bzl"
 
 /** The `.bzl` file that exports `dev_plugin`. A product package loads it for a simple plugin. */
 internal const val DEV_PLUGIN_RULE: String = "@community//platform/build-scripts/bazel-rules:dev_plugin.bzl"
@@ -1653,7 +1647,7 @@ private fun writeDistBuildSections(
   return results
 }
 
-/** The name of the filegroup a plan names for the `withResource*` directories of a package. `dev_plugin_remainder.bzl` reads its files. */
+/** The name of the filegroup a plugin names for the `withResource*` directories of a package. `dev_plugin.bzl` reads its files. */
 internal const val DIST_RESOURCES_TARGET: String = "dist_resources"
 
 /** The name of the filegroup of one filtered package-relative directory: [DIST_RESOURCES_TARGET], `_`, and the path with `_` for `/`. */

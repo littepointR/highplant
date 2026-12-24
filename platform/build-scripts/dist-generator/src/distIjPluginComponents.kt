@@ -365,7 +365,6 @@ internal enum class IjPluginDeviation(@JvmField val text: String) {
   EXACT_VERSION("exact_version"),
   COMPATIBLE_BUILD_RANGE("a compatible build range other than the default"),
   SCRAMBLE("embed_content_modules = False"),
-  EMBEDDED_PRODUCT_DESCRIPTOR("an embedded product descriptor"),
   LIBRARY_DESCRIPTORS("descriptors in a library jar"),
   FOREIGN_XI_INCLUDE("an xi:include of a file outside the packages of the plugin modules"),
 }
@@ -437,8 +436,9 @@ internal fun checkIjPluginConformance(
   if (baseline != null) {
     checkPlacement(mainModule = mainModule, packaging = packaging, entry = baseline, moduleFacts = moduleFacts, add = ::add)
   }
-  if (packaging.contentModuleJarLabels.isNotEmpty()) {
-    add(IjPluginDeviation.RELOCATED_CONTENT_MODULE_JAR, packaging.contentModuleJarLabels.keys.joinToString())
+  val relocated = packaging.contentModuleJarLabels.filterValues { it.startsWith("//$DIST_CONTENT_MODULE_JARS_PACKAGE:") }
+  if (relocated.isNotEmpty()) {
+    add(IjPluginDeviation.RELOCATED_CONTENT_MODULE_JAR, relocated.keys.joinToString())
   }
   if (packaging.classpathJars.isNotEmpty()) {
     add(IjPluginDeviation.CLASSPATH_ORDER, packaging.classpathJars.joinToString())
@@ -717,7 +717,6 @@ private fun checkEntry(entry: PluginDescriptorEntry, boundPackages: Set<Path>, i
   if (entry.exactVersion) add(IjPluginDeviation.EXACT_VERSION, "")
   entry.compatibleBuildRange?.let { add(IjPluginDeviation.COMPATIBLE_BUILD_RANGE, it) }
   if (!entry.embedsContentModules) add(IjPluginDeviation.SCRAMBLE, "")
-  if (entry.embeddedProductDescriptor != null) add(IjPluginDeviation.EMBEDDED_PRODUCT_DESCRIPTOR, "")
   if (entry.libraryDescriptors.isNotEmpty()) add(IjPluginDeviation.LIBRARY_DESCRIPTORS, entry.libraryDescriptorRows.joinToString { it.libraryName })
   val foreign = entry.includeDescriptors.map { it.relativePath }.filter { row -> containingPackageDirectory(row, index) !in boundPackages }
   if (foreign.isNotEmpty()) add(IjPluginDeviation.FOREIGN_XI_INCLUDE, foreign.joinToString())

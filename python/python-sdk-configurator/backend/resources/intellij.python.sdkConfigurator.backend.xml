@@ -14,9 +14,6 @@
     <module name="intellij.platform.project"/>
     <module name="intellij.platform.projectModel"/>
     <module name="intellij.platform.projectModel.impl"/>
-    <module name="intellij.platform.rpc"/>
-    <module name="intellij.platform.rpc.backend"/>
-    <module name="intellij.platform.rpc.topics"/>
     <module name="intellij.platform.util.progress"/>
     <module name="intellij.platform.workspace.jps"/>
     <module name="intellij.platform.workspace.storage"/>
@@ -30,6 +27,10 @@
     <listener class="com.intellij.python.sdkConfigurator.backend.impl.platformBridge.ModelRebuiltListenerImplToConfigureSdk"
               topic="com.intellij.python.pyproject.model.api.ModelRebuiltListener"/>
   </projectListeners>
+  <extensions defaultExtensionNs="com.intellij">
+    <commandLineInspectionProjectConfigurator
+      implementation="com.intellij.python.sdkConfigurator.backend.impl.platformBridge.PyInspectionInterpreterConfigurator"/>
+  </extensions>
   <applicationListeners>
     <listener class="com.intellij.python.sdkConfigurator.backend.impl.platformBridge.TrustedProjectsListenerImplToConfigureSdk"
               topic="com.intellij.ide.trustedProjects.TrustedProjectsListener"/>

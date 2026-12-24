@@ -613,7 +613,7 @@ public class InspectionProfileImpl extends NewInspectionProfile {
     // The inspections are application-level extensions, applicable to a project when the project has their techs enabled.
     // A profile of one project holds only the applicable tools. A shared profile holds every tool, see `getReadFilterProject`.
     Project ownerProject = getDefaultProject();
-    if (ownerProject != null && TechnologyFilter.getInstance().isRestricted(ownerProject)) {
+    if (ownerProject != null && !TechnologyFilter.getInstance().isEveryModuleApplicable(ownerProject)) {
       tools = ContainerUtil.filter(tools, tool -> isApplicableToProject(tool, ownerProject));
     }
 
@@ -640,9 +640,11 @@ public class InspectionProfileImpl extends NewInspectionProfile {
       }
     }, myDisposable);
     if (ownerProject != null) {
-      // the tools applicable to the project follow its techs and the loaded plugins alike: one recompute for both causes
+      // recompute only on a technology change of this project; a plugin load or unload (changedProject == null)
+      // already comes through toolAdded and toolRemoved of the supplier, and TechnologyFilter.TOPIC fires
+      // with the project when a plugin changes the technologies
       TechnologyAwareExtensionPointName.ApplicableExtensionsListener listener = changedProject -> {
-        if (changedProject == null || changedProject == ownerProject) {
+        if (changedProject == ownerProject) {
           applyApplicableToolsChange(ownerProject);
         }
       };
@@ -679,7 +681,7 @@ public class InspectionProfileImpl extends NewInspectionProfile {
    */
   private @Nullable Project getReadFilterProject(@Nullable Project project) {
     if (project == null || getDefaultProject() != null) return null;
-    return TechnologyFilter.getInstance().isRestricted(project) ? project : null;
+    return TechnologyFilter.getInstance().isEveryModuleApplicable(project) ? null : project;
   }
 
   /** Whether {@code toolWrapper} is a {@link DynamicGroupTool} that can have children. */

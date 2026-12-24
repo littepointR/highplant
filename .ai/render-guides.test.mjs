@@ -44,6 +44,11 @@ ${generatedHeader}${body}
   writeFileSync(skillPath, content, 'utf8')
 }
 
+/** The size of a skill in the listing: its name, its description and its path. */
+function listingBytesOf(name, description = name) {
+  return `${name}${description}.agents/skills/${name}/SKILL.md`.length
+}
+
 function createFixture() {
   const rootDir = mkdtempSync(join(tmpdir(), 'render-guides-test-'))
 
@@ -526,6 +531,55 @@ describe('render-guides skills', () => {
     }
   })
 
+  it('lists a guide with a description below its skill', async () => {
+    const {rootDir, communitySourceDir, agentsDir} = createFixture()
+
+    try {
+      const testingDir = join(communitySourceDir, 'testing')
+      mkdirSync(join(testingDir, 'writing-tests'), {recursive: true})
+      writeFileSync(join(testingDir, 'writing-tests', 'GUIDE.md'), '---\ndescription: Write tests.\n---\n# Writing\n', 'utf8')
+      mkdirSync(join(testingDir, 'internal'), {recursive: true})
+      writeFileSync(join(testingDir, 'internal', 'GUIDE.md'), '# Internal\n', 'utf8')
+
+      const result = await renderSkills({communitySourceDir, agentsDir, edition: 'ULTIMATE'})
+
+      for (const dir of [agentsDir, communitySourceDir]) {
+        const rows = readFileSync(join(dir, 'INDEX.md'), 'utf8').split('\n').filter(line => line.startsWith('| [testing'))
+        equal(rows.join('\n'), [
+          '| [testing](testing/SKILL.md) | testing |',
+          '| [testing / writing-tests](testing/writing-tests/GUIDE.md) | Write tests. |',
+        ].join('\n'), 'a guide without a description gets no row')
+      }
+      ok(existsSync(join(agentsDir, 'testing', 'writing-tests', 'GUIDE.md')), 'the copy of the skill has the guide')
+      equal(result.listingBytes, listingBytesOf('testing') + listingBytesOf('platform-deep-dives'), 'a guide is not in the listing')
+    } finally {
+      rmSync(rootDir, {recursive: true, force: true})
+    }
+  })
+
+  it('rejects a guide whose description is not one line or is too long', async () => {
+    const {rootDir, communitySourceDir, agentsDir} = createFixture()
+
+    try {
+      const guidePath = join(communitySourceDir, 'testing', 'writing-tests', 'GUIDE.md')
+      mkdirSync(dirname(guidePath), {recursive: true})
+
+      writeFileSync(guidePath, '---\ndescription: >\n  Write tests.\n---\n', 'utf8')
+      await rejects(
+        renderSkills({communitySourceDir, agentsDir, edition: 'ULTIMATE'}),
+        /GUIDE\.md: description must be a non-empty single-line YAML value/,
+      )
+
+      writeFileSync(guidePath, `---\ndescription: ${'x'.repeat(161)}\n---\n`, 'utf8')
+      await rejects(
+        renderSkills({communitySourceDir, agentsDir, edition: 'ULTIMATE'}),
+        /description for 'writing-tests' is 161 bytes; maximum is 160/,
+      )
+    } finally {
+      rmSync(rootDir, {recursive: true, force: true})
+    }
+  })
+
   it('points at the optional-skill catalogue beside the index', async () => {
     const {rootDir, communitySourceDir, agentsDir} = createFixture()
 
@@ -566,7 +620,11 @@ describe('render-guides skills', () => {
 
       writeFileSync(join(agentsDir, 'tracker', 'SKILL.md'), '---\nname: tracker\ndescription: tracker\n---\nbody\n', 'utf8')
       const withoutReplacement = await renderSkills({communitySourceDir, agentsDir, edition: 'ULTIMATE'})
-      equal(withoutReplacement.descriptionBytes - withReplacement.descriptionBytes, 100, 'a replaced skill costs no budget')
+      equal(
+        withoutReplacement.listingBytes - withReplacement.listingBytes,
+        listingBytesOf('tracker-community', 'x'.repeat(100)),
+        'a replaced skill is not in the listing',
+      )
     } finally {
       rmSync(rootDir, {recursive: true, force: true})
     }
@@ -684,28 +742,55 @@ describe('render-guides skills', () => {
     }
   })
 
-  it('rejects descriptions whose combined size exceeds the edition budget', async () => {
+  it('rejects a skill listing above the limit of the edition and names the other homes of a skill', async () => {
     const {rootDir, communitySourceDir, agentsDir} = createFixture()
     try {
-      for (let index = 0; index < 39; index++) {
-        const name = `budget-${index}`
-        writeSkill(join(communitySourceDir, name), name, `# ${name}\n`, undefined, 'x'.repeat(160))
+      const description = 'x'.repeat(100)
+      const listingOf = (prefix, count) => {
+        let bytes = 0
+        for (let index = 0; index < count; index++) {
+          bytes += listingBytesOf(`${prefix}-${index}`, description)
+        }
+        return bytes
+      }
+      for (let index = 0; index < 30; index++) {
+        writeSkill(join(communitySourceDir, `shared-${index}`), `shared-${index}`, 'body', undefined, description)
+        writeSkill(join(agentsDir, `ultimate-${index}`), `ultimate-${index}`, 'body', undefined, description)
       }
 
+      const communityBytes = listingBytesOf('testing') + listingOf('shared', 30)
+      equal((await renderSkills({communitySourceDir, agentsDir, edition: 'COMMUNITY'})).listingBytes, communityBytes)
+
+      const ultimateBytes = communityBytes + listingBytesOf('platform-deep-dives') + listingOf('ultimate', 30)
+      await rejects(renderSkills({communitySourceDir, agentsDir, edition: 'ULTIMATE'}), error => {
+        ok(error.message.includes(`uses ${ultimateBytes} bytes; maximum is 7168 for edition ULTIMATE`), error.message)
+        ok(error.message.includes('a guide `<skill>/<guide>/GUIDE.md`'), error.message)
+        ok(error.message.includes('a document in `.ai/` of its module'), error.message)
+        ok(error.message.includes('a skill that starts only by name'), error.message)
+        return true
+      })
+    } finally {
+      rmSync(rootDir, {recursive: true, force: true})
+    }
+  })
+
+  it('counts the name and the path of a skill, not only its description', async () => {
+    const {rootDir, communitySourceDir, agentsDir} = createFixture()
+    try {
+      // The descriptions alone take 200 bytes. The names and the paths cross the limit.
+      for (let index = 0; index < 200; index++) {
+        writeSkill(join(communitySourceDir, `short-${index}`), `short-${index}`, 'body', undefined, 'x')
+      }
       await rejects(
-        renderSkills({
-          communitySourceDir,
-          agentsDir,
-          edition: 'COMMUNITY',
-        }),
-        /Skill descriptions use 6247 bytes; maximum is 6144 for edition COMMUNITY/,
+        renderSkills({communitySourceDir, agentsDir, edition: 'COMMUNITY'}),
+        /The skill listing \(names, descriptions and paths\) uses \d+ bytes; maximum is 7168 for edition COMMUNITY/,
       )
     } finally {
       rmSync(rootDir, {recursive: true, force: true})
     }
   })
 
-  it('spends no budget on a skill that both Claude Code and Codex invoke only by name', async () => {
+  it('leaves out of the listing a skill that both Claude Code and Codex invoke only by name', async () => {
     const {rootDir, communitySourceDir, agentsDir} = createFixture()
     try {
       const skillDir = join(agentsDir, 'migration')
@@ -719,7 +804,7 @@ describe('render-guides skills', () => {
 
       const result = await renderSkills({communitySourceDir, agentsDir, edition: 'ULTIMATE'})
 
-      equal(result.descriptionBytes, 'testing'.length + 'platform-deep-dives'.length)
+      equal(result.listingBytes, listingBytesOf('testing') + listingBytesOf('platform-deep-dives'))
       ok(readFileSync(join(agentsDir, 'INDEX.md'), 'utf8').includes('[migration]'), 'the index still lists the skill')
     } finally {
       rmSync(rootDir, {recursive: true, force: true})
@@ -745,7 +830,7 @@ describe('render-guides skills', () => {
     }
   })
 
-  it('reports the description bytes spent by the rendered edition', async () => {
+  it('reports the listing bytes of the rendered edition', async () => {
     const {rootDir, communitySourceDir, agentsDir} = createFixture()
     try {
       const render = edition => renderSkills({
@@ -755,9 +840,9 @@ describe('render-guides skills', () => {
       })
 
       // The fixture has one community skill ('testing') and one ultimate-only skill ('platform-deep-dives'),
-      // each described by its own name, so the totals are the description lengths of the skills in scope.
-      equal((await render('COMMUNITY')).descriptionBytes, 'testing'.length)
-      equal((await render('ULTIMATE')).descriptionBytes, 'testing'.length + 'platform-deep-dives'.length)
+      // each described by its own name, so the totals cover the skills in scope only.
+      equal((await render('COMMUNITY')).listingBytes, listingBytesOf('testing'))
+      equal((await render('ULTIMATE')).listingBytes, listingBytesOf('testing') + listingBytesOf('platform-deep-dives'))
       equal((await render('ULTIMATE')).edition, 'ULTIMATE')
     } finally {
       rmSync(rootDir, {recursive: true, force: true})

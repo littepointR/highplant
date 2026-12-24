@@ -33,12 +33,70 @@ Select an installed toolchain or select **Custom directory**. Choose the toolcha
 Click **Refresh** to check the tools. Click **Apply** to save the selection for this project.
 The IDE uses the same selection for Cargo, the debugger build and rust-analyzer.
 The Java runtime in the distribution runs the IDE. You can use a Rust SDK without a Java SDK in your project.
+Automatic detection keeps an existing project SDK for another language. To replace it, select an installed Rust toolchain and click **Apply**.
 
 The Rust settings have separate controls for types, parameter names, method chains and implicit borrows.
 An inline `&mut` shows a borrow that the compiler adds. The hint does not change the source.
 If all hints are missing, check **Settings → Editor → Inlay Hints**. Wait for rust-analyzer to finish loading the workspace.
 Select **Settings → Editor → Color Scheme → Rust** to change the colors and effects for Rust symbols.
+The native parser colors declarations while rust-analyzer loads. Analysis adds colors for symbols from other files.
 Use **View → Tool Windows → Structure** to see declarations. At a struct initializer, press **Alt+Enter** to expand or shorten a field.
+
+### Use the Cargo window
+
+Expand the project and its **targets** group. Each target has an icon for its kind.
+Double-click a target to open its source file. Right-click it to build, run, debug or test it.
+The toolbar has these commands, from left to right.
+
+| Command | Effect |
+| --- | --- |
+| Reload All Cargo Projects | Read the manifests and refresh the tree. |
+| Attach Cargo Project (+) | Select another `Cargo.toml`. Only attach a project you trust. |
+| Detach Cargo Project (−) | Remove the selected project from the tree. Keep its files on disk. |
+| Run Cargo Command | Select the project and enter a command such as `test --lib`. |
+| Check Code | Run Clippy. |
+| Format Code | Run `cargo fmt --all`. |
+| Expand All | Show all targets. |
+| Collapse All | Collapse the tree. |
+| Toolchain and Run Settings | Select a compiler and edit the project defaults. |
+
+Use **+** to attach an independent Cargo project. You can also right-click its `Cargo.toml` in the Project window.
+Select **Cargo → Attach Cargo Project**. The IDE lists the workspace members automatically.
+The IDE analyzes each attached project separately. Each project uses its own features. Cargo selects the build directory.
+When two targets have the same name, hover over each target to see its kind and source path.
+Select a project or one of its targets and click **−** to detach it. The IDE keeps the files.
+
+### Change Cargo features
+
+Select **Cargo → Features**. Select a package. The list comes from Cargo metadata.
+Select the features you need or select **Restore Cargo defaults**. Click **OK**.
+If another feature enables a feature, clear the parent first. Clear **default** to disable the default set.
+
+You can also click the checkbox beside a `#[cfg]` or `#[cfg_attr]` attribute.
+For a condition with several features, select one from the popup.
+The check mark shows the state of the feature. For example, these two conditions use the same switch.
+
+```rust
+#[cfg(feature = "no-battery")]
+fn source() -> &'static str { "USB" }
+
+#[cfg(not(feature = "no-battery"))]
+fn source() -> &'static str { "Battery" }
+```
+
+Select **no-battery** to use the first function. Clear it to use the second.
+Change the **Inactive code** color under **Settings → Editor → Color Scheme → Rust**.
+Move the pointer over an inactive branch to see why rust-analyzer disabled it.
+The IDE saves the selection for the project and keeps `Cargo.toml` unchanged.
+Analysis, build, run, debug, test and Clippy use the selection. Explicit feature flags in a custom Cargo command take precedence.
+Wait for rust-analyzer to reload the project after a change. The checkboxes update before the type hints.
+Target and operating system conditions still depend on the configured Rust target.
+
+### Inspect a macro expansion
+
+Put the caret on a macro name. Press **Alt+Enter** and select **Expand Rust Macro**, or use **Code → Expand Rust Macro**.
+For `#[derive(A, B)]`, place the caret on the required derive name. Use **Copy Expansion** to copy the read-only result.
+The IDE requests the expansion from rust-analyzer. Let Cargo finish loading the dependencies and compiling procedural macros first.
 
 ## C and C++
 
@@ -66,8 +124,8 @@ The IDE restarts rust-analyzer after a toolchain change. Use **Restart Language 
 
 Use **Cargo → Reload Cargo Project** or **CMake → Reload CMake Project**.
 The Cargo command reads the local workspace metadata. The CMake command configures the build.
-The **Targets** view lists the results. Double-click a target to open its source file.
-Select a row and use the buttons above the list to build, run or debug that target.
+Double-click a target to open its source file.
+In Cargo, use the target context menu. In CMake, select a row and use the buttons above the list.
 Libraries support the build command. Cargo can run tests for an individual target.
 Use **Reload** if a target is missing.
 

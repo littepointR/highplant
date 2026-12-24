@@ -27,9 +27,15 @@ Use macOS 15 or later for Rust. The other editions require macOS 13 or later.
 Install Rust and Cargo. Run `rustup component add rust-src rustfmt clippy` if you use rustup.
 Open the folder with `Cargo.toml`. For a new project, use **Find Action** and select **New Cargo Project**.
 Rust 0.1.1 imports Cargo targets on project open. Click the hammer beside the run configuration to build.
+Expand **targets** in the Cargo tree. Right-click a target to build, run, debug or test it.
+Use the checkboxes next to `#[cfg]` to change Cargo features. Select **Cargo → Features** to see all features.
+Place the caret on a macro call and select **Code → Expand Rust Macro** to inspect the expansion.
 Select **Settings → Languages & Frameworks → Rust** to change the toolchain or inlay hints.
 Use **Settings → Editor → Color Scheme → Rust** for colors and effects.
-The native parser supplies the file structure and local edits. Rust-analyzer supplies types, diagnostics, navigation and cross-file refactoring.
+The native parser supplies the file structure, syntax colors and local edits.
+Rust-analyzer supplies types, diagnostics, navigation and cross-file refactoring.
+
+![The Rust editor and Cargo targets with the no-battery feature enabled](releases/v0.1.1/editor.png)
 
 ### C and C++
 
@@ -38,7 +44,7 @@ Open the folder with `CMakeLists.txt`, or use **Find Action → New CMake Projec
 The **CMake** menu configures the build, runs targets and starts CTest.
 The package includes clangd, clang-format, CMake, CTest and Ninja.
 
-For both editions, use the toolbar to run or debug a target.
+For both editions, use the main toolbar to run or debug the selected configuration.
 Use **Reload Cargo Project** or **Reload CMake Project** to refresh the targets. Double-click a target to open its source.
 Click the gutter to set a breakpoint. Use the Debug window to inspect variables, evaluate expressions and step through the program.
 Only trust projects that can safely run code on your computer.
@@ -97,7 +103,7 @@ It compiles the highplant launcher and native plugin from this repository.
 The platform binaries come from those versioned builds. The upstream source tree has its own development version.
 The native editions retain required Java modules and use open-source language servers and CodeLLDB.
 They do not contain the proprietary CLion or RustRover engines.
-The Rust parser adapts the grammar and parser utilities from [IntelliJ Rust](https://github.com/intellij-rust/intellij-rust/tree/c6657c02bb62075bf7b7ceb84d000f93dda34dc1).
+The Rust grammar, parser utilities and some icons come from [IntelliJ Rust](https://github.com/intellij-rust/intellij-rust/tree/c6657c02bb62075bf7b7ceb84d000f93dda34dc1).
 See the [MIT license](build/highplant/licenses/IntelliJ-Rust.txt). The build uses JFlex and Grammar-Kit to generate the parser.
 
 See [the license](LICENSE.txt), [upstream notices](NOTICE.txt) and the license files in each archive.

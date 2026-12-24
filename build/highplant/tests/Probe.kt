@@ -30,11 +30,14 @@ import com.intellij.openapi.fileEditor.FileEditorOpenRequest
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.startup.ProjectActivity
+import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.wm.ToolWindowManager
+import com.intellij.platform.lsp.api.LspClient
 import com.intellij.platform.lsp.api.LspClientManager
+import com.intellij.platform.lsp.api.LspClientManagerListener
 import com.intellij.platform.lsp.api.LspServerState
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiManager
@@ -55,6 +58,8 @@ import java.lang.reflect.Proxy
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
+import java.time.Instant
+import java.util.concurrent.ConcurrentLinkedQueue
 import javax.swing.JList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -156,23 +161,44 @@ class Probe : ProjectActivity {
         info.description.takeIf { info.severity == HighlightSeverity.ERROR }
       }
     }
-    repeat(2) { index ->
-      val wrong = "functionDoesNotExist$index"
-      replace("add", wrong)
-      withTimeout(60_000) { while (errors().none { wrong in it }) delay(200) }
-      log("Reported an undefined function $wrong")
-      replace(wrong, "add")
-      val cleared = withTimeoutOrNull(40_000) {
-        // A new analysis can briefly remove all the markers.
-        var clean = 0
-        while (clean < 5) {
-          delay(200)
-          clean = if (errors().isEmpty()) clean + 1 else 0
+    val events = ConcurrentLinkedQueue<String>()
+    val lifetime = Disposer.newDisposable()
+    try {
+      LspClientManager.getInstance(project).addListener(object : LspClientManagerListener {
+        override fun fileEdited(lspClient: LspClient, file: VirtualFile) {
+          events.add("${Instant.now()} edited ${file.name}")
         }
-        true
+
+        override fun diagnosticsReceived(lspClient: LspClient, file: VirtualFile) {
+          events.add("${Instant.now()} diagnostics for ${file.name}")
+        }
+      }, lifetime)
+      repeat(2) { index ->
+        val wrong = "functionDoesNotExist$index"
+        replace("add", wrong)
+        val reported = withTimeoutOrNull(60_000) {
+          while (errors().none { wrong in it }) delay(200)
+          true
+        }
+        if (reported != true) error("Expected an error for $wrong but saw " + errors())
+        log("Reported an undefined function $wrong")
+        replace(wrong, "add")
+        val cleared = withTimeoutOrNull(40_000) {
+          // A new analysis can briefly remove all the markers.
+          var clean = 0
+          while (clean < 5) {
+            delay(200)
+            clean = if (errors().isEmpty()) clean + 1 else 0
+          }
+          true
+        }
+        if (cleared != true) error("The editor still marks the restored call with " + errors())
+        log("Cleared the diagnostic after correction")
       }
-      if (cleared != true) error("The editor still marks the restored call with " + errors())
-      log("Cleared the diagnostic after correction")
+    }
+    finally {
+      Disposer.dispose(lifetime)
+      for (event in events) log("LSP $event")
     }
   }
 

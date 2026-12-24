@@ -133,6 +133,10 @@ def run_probe(home, edition, language, probe, work):
   env = os.environ.copy()
   env.setdefault("RUSTUP_HOME", str(Path.home() / ".rustup"))
   env.setdefault("CARGO_HOME", str(Path.home() / ".cargo"))
+  server_log = work / "rust-analyzer.log"
+  if edition == "rust":
+    env["RA_LOG_FILE"] = str(server_log)
+    env["RA_LOG"] = "warn,rust_analyzer::main_loop=debug,rust_analyzer::flycheck=debug"
   if os.name == "nt" and edition == "cpp":
     env["CC"] = shutil.which("gcc") or "clang"
     env["CXX"] = shutil.which("g++") or "clang++"
@@ -184,6 +188,14 @@ def run_probe(home, edition, language, probe, work):
         except subprocess.TimeoutExpired:
           os.killpg(process.pid, signal.SIGKILL)
           process.wait()
+      if server_log.is_file():
+        events = ("textDocument/didChange", "textDocument/didSave", "did restart flycheck", "flycheck finished",
+                  "flycheck cancelled", "failed to build flycheck command")
+        for line in server_log.read_text(encoding="utf-8", errors="replace").splitlines():
+          for event in events:
+            if event in line:
+              print("rust-analyzer", line[:23], event, flush=True)
+              break
 
 
 def main():

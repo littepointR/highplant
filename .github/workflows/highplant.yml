@@ -99,7 +99,7 @@ jobs:
   verify:
     needs: build
     name: Test all editions on ${{ matrix.platform }}
-    runs-on: ${{ matrix.platform == 'windows-x64' && 'windows-latest' || 'macos-15' }}
+    runs-on: ${{ matrix.platform == 'windows-x64' && 'windows-latest' || 'macos-latest' }}
     timeout-minutes: 45
     permissions:
       contents: write
@@ -127,7 +127,7 @@ jobs:
           test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
           gh release download "$TAG" -p "highplant-*-$VERSION-$PLATFORM.*" -D dist
           gh api "repos/$GH_REPO/releases" | jq --arg tag "$TAG" '.[] | select(.tag_name == $tag and .draft)' > assets.json
-      - name: Verify the archives and run the examples
+      - name: Verify the archives and debug the examples
         run: python build/highplant/tests/archives.py dist assets.json "$VERSION" "$PLATFORM"
 
   checksums:

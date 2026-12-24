@@ -24,30 +24,79 @@ def run(program, expected, *args, env=None):
     raise RuntimeError(f"{program} did not report {expected}.")
 
 
-def debug_adapter(root, windows, mac):
+class DebugClient:
+  def __init__(self, process):
+    self.process = process
+    self.seq = 0
+    self.responses = {}
+    self.events = {}
+
+  def send(self, command, **arguments):
+    self.seq += 1
+    body = json.dumps({"seq": self.seq, "type": "request", "command": command, "arguments": arguments}).encode()
+    self.process.stdin.write(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+    self.process.stdin.flush()
+    return self.seq
+
+  def read(self, key):
+    pending = self.responses if isinstance(key, int) else self.events
+    while key not in pending:
+      header = self.process.stdout.readline()
+      if not header:
+        raise RuntimeError(f"The debug adapter closed the connection while waiting for {key}.")
+      length = int(header.decode().split(":")[1])
+      assert self.process.stdout.readline() in (b"\r\n", b"\n")
+      message = json.loads(self.process.stdout.read(length))
+      if message["type"] == "response":
+        assert message["success"], message
+        self.responses[message["request_seq"]] = message.get("body")
+      elif message["event"] == "output":
+        print(message["body"]["output"], end="", flush=True)
+      else:
+        if message["event"] == "terminated" and key == "stopped":
+          raise RuntimeError("The program exited before it hit the breakpoint.")
+        self.events[message["event"]] = message.get("body")
+    return pending.pop(key)
+
+  def check_program(self, program, source):
+    languages = ["rust"] if source.suffix == ".rs" else ["c", "cpp"]
+    project = source.parent.parent if source.suffix == ".rs" else source.parent
+    line = next(i for i, text in enumerate(source.read_text().splitlines(), 1) if "Hello from" in text)
+    launch = self.send("launch", program=str(program), cwd=str(project), args=[],
+                       terminal="console", sourceLanguages=languages)
+    self.read("initialized")
+    self.read(self.send("setBreakpoints", source={"path": str(source)}, breakpoints=[{"line": line}]))
+    self.read(self.send("configurationDone"))
+    self.read(launch)
+    stop = self.read("stopped")
+    assert stop["reason"] == "breakpoint", stop
+    frame = self.read(self.send("stackTrace", threadId=stop["threadId"]))["stackFrames"][0]
+    assert frame["line"] == line and Path(frame["source"]["path"]).samefile(source), frame
+    result = self.read(self.send("evaluate", expression="answer", frameId=frame["id"], context="watch"))
+    assert result["result"].strip() == "42", result
+    print(f"LLDB hit {source.name}:{line} and evaluated answer = 42", flush=True)
+    self.read(self.send("setBreakpoints", source={"path": str(source)}, breakpoints=[]))
+    self.read(self.send("continue", threadId=stop["threadId"]))
+    self.read("terminated")
+    assert self.read("exited")["exitCode"] == 0
+
+
+def debug_adapter(root, program=None, source=None):
+  windows, mac = sys.platform == "win32", sys.platform == "darwin"
   binary = root / "adapter" / ("codelldb.exe" if windows else "codelldb")
   lib = root / "lldb" / ("bin/liblldb.dll" if windows else "lib/liblldb.dylib" if mac else "lib/liblldb.so")
   assert lib.is_file()
   with subprocess.Popen([binary, "--liblldb", lib], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
-    timer = threading.Timer(40, proc.kill)
+    timer = threading.Timer(90, proc.kill)
     timer.start()
     try:
-      request = {"seq": 1, "type": "request", "command": "initialize",
-                 "arguments": {"clientID": "highplant", "adapterID": "lldb", "pathFormat": "path"}}
-      body = json.dumps(request).encode()
-      proc.stdin.write(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
-      proc.stdin.flush()
-      while True:
-        header = proc.stdout.readline()
-        if not header:
-          raise RuntimeError("The debug adapter closed the connection.")
-        length = int(header.decode().split(":")[1])
-        assert proc.stdout.readline() in (b"\r\n", b"\n")
-        message = json.loads(proc.stdout.read(length))
-        if message["type"] == "response":
-          assert message["request_seq"] == 1 and message["success"], message
-          print("CodeLLDB initialized.")
-          break
+      client = DebugClient(proc)
+      client.read(client.send("initialize", clientID="highplant", adapterID="lldb", pathFormat="path",
+                              linesStartAt1=True, columnsStartAt1=True, supportsRunInTerminalRequest=False))
+      print("CodeLLDB initialized.", flush=True)
+      if program:
+        client.check_program(program, source)
+        client.read(client.send("disconnect", terminateDebuggee=True))
     finally:
       timer.cancel()
       if proc.poll() is None:
@@ -123,7 +172,7 @@ def smoke(root, edition):
       run(tools / ("clangd/bin/clangd" + suffix), "clangd", "--version")
       for tool, expected in (("cmake", "3.31.10"), ("ctest", "3.31.10"), ("ninja", "1.13.2"), ("clang-format", "23.1.8")):
         run(tools / "build/bin" / (tool + suffix), expected, "--version")
-    debug_adapter(tools / "debugger", windows, mac)
+    debug_adapter(tools / "debugger")
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from smoke import smoke
+from smoke import debug_adapter, smoke
 
 
 def test_programs(home, edition, directory):
@@ -31,6 +31,7 @@ def test_programs(home, edition, directory):
       if language == "rust":
         subprocess.run(["cargo", "test", "--offline"], check=True, cwd=source, timeout=180)
         cmd = ["cargo", "run", "--offline"]
+        program = source / "target/debug" / ("hello" + suffix)
       else:
         tools = home / "highplant/build/bin"
         build = source / "build"
@@ -46,10 +47,12 @@ def test_programs(home, edition, directory):
         subprocess.run([cmake, "--build", build], check=True, timeout=120)
         subprocess.run([tools / ("ctest" + suffix), "--test-dir", build, "--no-tests=error", "--output-on-failure"],
                        check=True, timeout=120)
-        cmd = [build / ("hello" + suffix)]
+        program = build / ("hello" + suffix)
+        cmd = [program]
       output = subprocess.check_output(cmd, cwd=source, text=True, timeout=120)
       print(language, output, flush=True)
       assert "Hello from highplant! 42" in output
+      debug_adapter(home / "highplant/debugger", program, source / files[-1])
 
 
 def main():

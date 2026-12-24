@@ -30,6 +30,7 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiErrorElement
+import com.intellij.psi.PsiFileFactory
 import com.intellij.psi.PsiManager
 import com.intellij.psi.util.PsiTreeUtil
 import java.awt.Color
@@ -61,6 +62,21 @@ internal class RustChecks(private val project: Project, private val file: Virtua
         val error = PsiTreeUtil.findChildOfType(psi, PsiErrorElement::class.java)
         check(error == null) { error.toString() }
       }
+      val sample = """
+        #![no_std]
+        unsafe extern "C" { pub safe fn read_clock() -> u32; safe static ID: u32; }
+        fn timer<'a, T>(safe: T) -> impl Copy + use<'a, T> { 1u32 }
+        #[embassy_executor::main]
+        async fn main(_spawner: Spawner) -> ! {
+            let mut pwm = SimplePwm::new(Some(pin), None, Hertz(1_000), CountingMode::EdgeAlignedUp);
+            let mut fan = pwm.ch1();
+            fan.enable();
+            loop {}
+        }
+      """.trimIndent()
+      val example = PsiFileFactory.getInstance(project).createFileFromText("embedded.rs", file.fileType, sample)
+      val errors = PsiTreeUtil.findChildrenOfType(example, PsiErrorElement::class.java)
+      check(errors.isEmpty()) { errors }
     }
     log("Rust PSI and icons for main.rs and board/mod.rs")
     withTimeout(60_000) {

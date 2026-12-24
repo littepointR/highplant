@@ -77,6 +77,7 @@
         ASYNC     = 'async_kw'
         TRY       = 'try_kw'
         RAW       = 'raw_kw'
+        SAFE      = 'safe_kw'
 
         MACRO_KW  = 'macro'
         CSELF     = 'Self'
@@ -249,11 +250,12 @@ private async ::= <<asyncKeyword>>
 private asyncBlock ::= <<asyncBlockKeyword>>
 private try ::= <<tryKeyword>>
 private raw ::= <<rawKeyword>>
+private safe ::= <<safeKeyword>>
 
 private AttrsAndVis ::= OuterAttr* Vis?
 private AttrsAndVis_first ::= '#' | crate | pub
 
-Item ::= AttrsAndVis default_? (Constant
+Item ::= AttrsAndVis default_? safe? (Constant
                               | TypeAlias
                               | Function
                               | TraitAlias
@@ -697,7 +699,9 @@ TupleOrParenType ::= '(' !')' TypeReference (TupleType_upper | ')') {
 
 upper TupleType_upper ::= ',' [ TypeReference (',' TypeReference)* ','? ] ')' { pin = 1 elementType = TupleType }
 
-Bound ::= Lifetime | TraitRef
+Bound ::= Lifetime | TraitRef | PreciseCapture
+
+PreciseCapture ::= use '<' [ <<comma_separated_list (Lifetime | identifier | CSELF)>> ] '>'
 
 ForInType ::= ForLifetimes (FnPointerType | TraitRef) {
   pin = 1

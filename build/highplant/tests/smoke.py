@@ -6,6 +6,8 @@ import json
 import os
 import platform
 import plistlib
+import secrets
+import socket
 import subprocess
 import sys
 import tempfile
@@ -25,32 +27,35 @@ def run(program, expected, *args, env=None):
 
 
 class DebugClient:
-  def __init__(self, process):
-    self.process = process
+  def __init__(self, stream):
+    self.stream = stream
     self.seq = 0
     self.responses = {}
     self.events = {}
+    self.output = []
 
   def send(self, command, **arguments):
     self.seq += 1
     body = json.dumps({"seq": self.seq, "type": "request", "command": command, "arguments": arguments}).encode()
-    self.process.stdin.write(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
-    self.process.stdin.flush()
+    self.stream.write(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+    self.stream.flush()
     return self.seq
 
   def read(self, key):
     pending = self.responses if isinstance(key, int) else self.events
     while key not in pending:
-      header = self.process.stdout.readline()
+      header = self.stream.readline()
       if not header:
         raise RuntimeError(f"The debug adapter closed the connection while waiting for {key}.")
+      assert header.startswith(b"Content-Length: ")
       length = int(header.decode().split(":")[1])
-      assert self.process.stdout.readline() in (b"\r\n", b"\n")
-      message = json.loads(self.process.stdout.read(length))
+      assert self.stream.readline() in (b"\r\n", b"\n")
+      message = json.loads(self.stream.read(length))
       if message["type"] == "response":
         assert message["success"], message
         self.responses[message["request_seq"]] = message.get("body")
       elif message["event"] == "output":
+        self.output.append(message["body"]["output"])
         print(message["body"]["output"], end="", flush=True)
       else:
         if message["event"] == "terminated" and key == "stopped":
@@ -86,21 +91,36 @@ def debug_adapter(root, program=None, source=None):
   binary = root / "adapter" / ("codelldb.exe" if windows else "codelldb")
   lib = root / "lldb" / ("bin/liblldb.dll" if windows else "lib/liblldb.dylib" if mac else "lib/liblldb.so")
   assert lib.is_file()
-  with subprocess.Popen([binary, "--liblldb", lib], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
-    timer = threading.Timer(90, proc.kill)
-    timer.start()
-    try:
-      client = DebugClient(proc)
-      client.read(client.send("initialize", clientID="highplant", adapterID="lldb", pathFormat="path",
-                              linesStartAt1=True, columnsStartAt1=True, supportsRunInTerminalRequest=False))
-      print("CodeLLDB initialized.", flush=True)
-      if program:
-        client.check_program(program, source)
-        client.read(client.send("disconnect", terminateDebuggee=True))
-    finally:
-      timer.cancel()
-      if proc.poll() is None:
-        proc.terminate()
+  token = secrets.token_hex(24)
+  with socket.create_server(("127.0.0.1", 0)) as listener:
+    listener.settimeout(30)
+    cmd = [binary, "--liblldb", lib, "--connect", str(listener.getsockname()[1]), "--auth-token", token]
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+      timer = threading.Timer(90, proc.kill)
+      timer.start()
+      try:
+        channel, _ = listener.accept()
+        listener.close()
+        with channel, channel.makefile("rwb") as stream:
+          channel.settimeout(30)
+          header = f"Auth-Token: {token}\r\n".encode()
+          assert secrets.compare_digest(header, stream.read(len(header)))
+          client = DebugClient(stream)
+          client.read(client.send("initialize", clientID="highplant", adapterID="lldb", pathFormat="path",
+                                  linesStartAt1=True, columnsStartAt1=True, supportsRunInTerminalRequest=False))
+          print("CodeLLDB initialized.", flush=True)
+          if program:
+            client.check_program(program, source)
+            client.read(client.send("disconnect", terminateDebuggee=True))
+        if program:
+          output, _ = proc.communicate(timeout=15)
+          console = output.decode(errors="replace")
+          print(console, end="", flush=True)
+          assert "Hello from highplant! 42" in ("".join(client.output) + console)
+      finally:
+        timer.cancel()
+        if proc.poll() is None:
+          proc.terminate()
 
 
 def smoke(root, edition):

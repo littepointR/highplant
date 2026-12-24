@@ -27,8 +27,15 @@ import com.intellij.xdebugger.breakpoints.XLineBreakpointType
 import com.intellij.xdebugger.evaluation.EvaluationMode
 import com.intellij.xdebugger.evaluation.XDebuggerEditorsProvider
 import com.intellij.xdebugger.frame.XSuspendContext
+import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.nio.file.Path
+import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -71,11 +78,11 @@ internal fun startDebug(project: Project, root: Path, program: Program, args: Li
 
 private typealias LineBreakpoint = XLineBreakpoint<XBreakpointProperties<*>>
 
-private class DebugHandler(private val close: () -> Unit) : ProcessHandler() {
+private class DebugHandler(private val input: () -> OutputStream?, private val close: () -> Unit) : ProcessHandler() {
   override fun destroyProcessImpl() = close()
   override fun detachProcessImpl() = close()
   override fun detachIsDefault(): Boolean = false
-  override fun getProcessInput(): OutputStream? = null
+  override fun getProcessInput(): OutputStream? = input()
   fun finish(code: Int) = notifyProcessTerminated(code)
 }
 
@@ -86,12 +93,14 @@ private class NativeDebug(
   private val args: List<String>,
 ) : XDebugProcess(session), IDebugProtocolClient {
   private val pool = AppExecutorUtil.createBoundedApplicationPoolExecutor("Highplant LLDB", 5)
-  private val handler = DebugHandler { stop() }
+  private val handler = DebugHandler({ adapter?.outputStream }) { stop() }
   private val closed = AtomicBoolean()
   private val ending = AtomicBoolean()
   private val pause = AtomicReference<DebugPause?>()
   private val points = ConcurrentHashMap<LineBreakpoint, XSourcePosition>()
   @Volatile private var adapter: Process? = null
+  @Volatile private var listener: ServerSocket? = null
+  @Volatile private var channel: Socket? = null
   @Volatile private var server: IDebugProtocolServer? = null
   @Volatile private var configured = false
   @Volatile private var activeThread = 0
@@ -125,6 +134,58 @@ private class NativeDebug(
     ) = EditorFactory.getInstance().createDocument(expression.expression)
   }
 
+  private fun forward(stream: InputStream, error: Boolean) {
+    pool.execute {
+      val kind = if (error) ProcessOutputTypes.STDERR else ProcessOutputTypes.STDOUT
+      try {
+        stream.reader().use { reader ->
+          val buffer = CharArray(4096)
+          while (true) {
+            val size = reader.read(buffer)
+            if (size < 0) break
+            handler.notifyTextAvailable(String(buffer, 0, size), kind)
+          }
+        }
+      }
+      catch (e: IOException) {
+        fail(e)
+      }
+    }
+  }
+
+  private fun startAdapter(library: Path): Socket? {
+    val token = UUID.randomUUID().toString()
+    ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { local ->
+      listener = local
+      if (closed.get()) return null
+      local.soTimeout = 30_000
+      val command = GeneralCommandLine(tool("debugger/adapter/codelldb"), "--liblldb", library.toString(),
+                                       "--connect", local.localPort.toString(), "--auth-token", token)
+      val process = command.withWorkDirectory(root.toFile()).createProcess()
+      adapter = process
+      if (closed.get()) {
+        process.destroyForcibly()
+        return null
+      }
+      process.onExit().thenAccept { finish(it.exitValue()) }
+      forward(process.inputStream, false)
+      forward(process.errorStream, true)
+      val socket = local.accept()
+      channel = socket
+      if (closed.get()) {
+        socket.close()
+        return null
+      }
+      socket.soTimeout = 10_000
+      val header = "Auth-Token: $token\r\n".toByteArray(Charsets.US_ASCII)
+      val actual = socket.getInputStream().readNBytes(header.size)
+      check(MessageDigest.isEqual(actual, header)) { Text.msg("debug.authentication") }
+      socket.soTimeout = 0
+      socket.tcpNoDelay = true
+      return socket
+    }
+  }
+
   override fun sessionInitialized() {
     pool.execute {
       try {
@@ -134,20 +195,8 @@ private class NativeDebug(
           else -> "lib/liblldb.so"
         }
         val lib = Path.of(PathManager.getHomePath(), "highplant/debugger/lldb", library)
-        val process = GeneralCommandLine(tool("debugger/adapter/codelldb"), "--liblldb", lib.toString())
-          .withWorkDirectory(root.toFile()).createProcess()
-        adapter = process
-        if (closed.get()) {
-          process.destroyForcibly()
-          return@execute
-        }
-        process.onExit().thenAccept { finish(it.exitValue()) }
-        pool.execute {
-          process.errorStream.bufferedReader().useLines { lines ->
-            lines.forEach { handler.notifyTextAvailable(it + "\n", ProcessOutputTypes.STDERR) }
-          }
-        }
-        val client = DSPLauncher.createClientLauncher(this, process.inputStream, process.outputStream, pool) { it }
+        val socket = startAdapter(lib) ?: return@execute
+        val client = DSPLauncher.createClientLauncher(this, socket.getInputStream(), socket.getOutputStream(), pool) { it }
         val connection = client.remoteProxy
         server = connection
         client.startListening()
@@ -280,6 +329,14 @@ private class NativeDebug(
   private fun finish(status: Int) {
     if (!closed.compareAndSet(false, true)) return
     pause.getAndSet(null)?.invalidate()
+    for (resource in listOfNotNull(listener, channel)) {
+      try {
+        resource.close()
+      }
+      catch (_: IOException) {
+        // The adapter can close the connection first.
+      }
+    }
     adapter?.let { process -> if (process.isAlive) process.destroy() }
     handler.finish(if (exitCode != 0) exitCode else status)
     pool.shutdown()

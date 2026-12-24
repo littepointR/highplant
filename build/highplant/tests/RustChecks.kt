@@ -1,11 +1,13 @@
 // This test runs only in a disposable IDE profile.
 package io.highplant.tests
 
+import com.intellij.codeInsight.daemon.impl.HighlightInfo
 import com.intellij.codeInsight.intention.IntentionManager
 import com.intellij.ide.DataManager
 import com.intellij.ide.FileIconProvider
 import com.intellij.ide.structureView.TreeBasedStructureViewBuilder
 import com.intellij.ide.util.PropertiesComponent
+import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.lang.LanguageStructureViewBuilder
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionToolbar
@@ -271,6 +273,18 @@ internal class RustChecks(private val project: Project, private val file: Virtua
     log("The gutter, rust-analyzer and cargo run used the same features without editing Cargo.toml")
   }
 
+  private suspend fun attach(manifest: Path, main: Path): VirtualFile {
+    val fs = LocalFileSystem.getInstance()
+    val toml = requireNotNull(fs.refreshAndFindFileByNioFile(manifest))
+    val source = requireNotNull(fs.refreshAndFindFileByNioFile(main))
+    withContext(Dispatchers.EDT) {
+      val action = requireNotNull(ActionManager.getInstance().getAction("Highplant.Attach"))
+      val context = SimpleDataContext.builder().add(CommonDataKeys.VIRTUAL_FILE, toml).add(CommonDataKeys.PROJECT, project).build()
+      action.actionPerformed(AnActionEvent.createEvent(action, context, null, "HighplantTest", ActionUiKind.NONE, null))
+    }
+    return source
+  }
+
   suspend fun checkLinkedProject(
     select: suspend (String, Int, String?, Path?) -> Component,
     invoke: suspend (String, Component) -> Unit,
@@ -301,14 +315,7 @@ internal class RustChecks(private val project: Project, private val file: Virtua
           std::fs::write("selected.txt", source.to_string()).unwrap();
       }
     """.trimIndent())
-    val fs = LocalFileSystem.getInstance()
-    val toml = requireNotNull(fs.refreshAndFindFileByNioFile(manifest))
-    val source = requireNotNull(fs.refreshAndFindFileByNioFile(main))
-    withContext(Dispatchers.EDT) {
-      val action = requireNotNull(ActionManager.getInstance().getAction("Highplant.Attach"))
-      val context = SimpleDataContext.builder().add(CommonDataKeys.VIRTUAL_FILE, toml).add(CommonDataKeys.PROJECT, project).build()
-      action.actionPerformed(AnActionEvent.createEvent(action, context, null, "HighplantTest", ActionUiKind.NONE, null))
-    }
+    val source = attach(manifest, main)
     invoke("Build", select("hello", 4, "lib", library))
     val manager = FileEditorManager.getInstance(project)
     manager.openFile(source, FileEditorOpenRequest.withFocus(true))
@@ -345,6 +352,70 @@ internal class RustChecks(private val project: Project, private val file: Virtua
     select("hello", 2, "bin", file.toNioPath())
     check(Files.isRegularFile(manifest) && Files.isRegularFile(main))
     log("Detached the second Cargo project and kept its files")
+    if (System.getenv("HIGHPLANT_TEST_ARM") == "1") checkFirmware(base.resolve("firmware")) {
+      invoke("Build", select("controller", 3, "bin", it))
+    }
+  }
+
+  private suspend fun checkFirmware(root: Path, build: suspend (Path) -> Unit) {
+    val main = root.resolve("src/main.rs")
+    val manifest = root.resolve("Cargo.toml")
+    Files.createDirectories(main.parent)
+    Files.createDirectories(root.resolve(".cargo"))
+    Files.writeString(root.resolve(".cargo/config.toml"), """
+      [build]
+      target = "thumbv6m-none-eabi"
+      rustflags = ["-C", "link-arg=-eReset"]
+    """.trimIndent())
+    Files.writeString(manifest, """
+      [package]
+      name = "controller"
+      version = "0.1.0"
+      edition = "2021"
+      [workspace]
+      [features]
+      usb = []
+    """.trimIndent())
+    Files.writeString(main, """
+      #![no_std]
+      #![no_main]
+      #[cfg(not(target_arch = "arm"))]
+      compile_error!("Expected ARM");
+      #[cfg(all(target_arch = "arm", feature = "usb"))]
+      fn mode() -> &'static str { "USB_MODE" }
+      #[cfg(all(target_arch = "arm", not(feature = "usb")))]
+      fn mode() -> u32 { core::hint::black_box("BAT_MODE"); 123 }
+      #[panic_handler]
+      fn panic(_: &core::panic::PanicInfo) -> ! { loop {} }
+      #[no_mangle]
+      pub extern "C" fn Reset() -> ! {
+          let source = mode();
+          core::hint::black_box(source);
+          loop { core::hint::spin_loop() }
+      }
+    """.trimIndent())
+    val source = attach(manifest, main)
+    val manager = FileEditorManager.getInstance(project)
+    manager.openFile(source, FileEditorOpenRequest.withFocus(true))
+    for (usb in listOf(false, true)) {
+      val active = if (usb) "USB_MODE" else "BAT_MODE"
+      val inactive = if (usb) "BAT_MODE" else "USB_MODE"
+      waitForFeature("usb", usb, false, inactive)
+      build(main)
+      val binary = Files.readAllBytes(root.resolve("target/thumbv6m-none-eabi/debug/controller"))
+      check(binary[18].toInt() == 40 && binary[19].toInt() == 0)
+      val text = binary.toString(Charsets.ISO_8859_1)
+      check(active in text && inactive !in text)
+      withContext(Dispatchers.EDT) {
+        val doc = requireNotNull(manager.selectedTextEditor).document
+        val errors = DocumentMarkupModel.forDocument(doc, project, true).allHighlighters
+          .mapNotNull { it.errorStripeTooltip as? HighlightInfo }.filter { it.severity == HighlightSeverity.ERROR }
+        check(errors.isEmpty()) { errors.map { it.description } }
+      }
+      log("Built ARM firmware with $active and no editor errors")
+      if (!usb) waitForFeature("usb", false, true, inactive)
+    }
+    manager.openFile(file, FileEditorOpenRequest.withFocus(true))
   }
 
   suspend fun checkMacros() {

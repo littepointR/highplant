@@ -146,8 +146,11 @@ jobs:
           test "${#files[@]}" -eq 1
           echo "$DIGEST  ${files[0]}" | sha256sum --check
       - name: Check the launcher, Cargo, editor and LLDB
+        env:
+          HIGHPLANT_TEST_ARM: '1'
         run: |
           rustup component add rust-src rustfmt clippy
+          rustup target add thumbv6m-none-eabi
           cmd=(python build/highplant/tests/archives.py dist assets.json "$VERSION" "$PLATFORM" --rust-probe probe.jar)
           if [[ "$PLATFORM" == linux-x64 ]]; then
             xvfb-run -a -s "-screen 0 1600x1000x24" "${cmd[@]}"

@@ -1,0 +1,180 @@
+name: highplant Rust update
+
+on:
+  push:
+    branches: [release/highplant-0.1.1]
+    paths:
+      - build/highplant/**
+      - .github/workflows/highplant-rust.yml
+      - releases/v0.1.1/notes.md
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: highplant-release-0.1.1
+  cancel-in-progress: false
+
+env:
+  GH_REPO: ${{ github.repository }}
+  TAG: v0.1.1
+  VERSION: 0.1.1
+  SOURCES: JetBrainsRuntime-25.0.5.1b635.117-sources.tar.gz
+  SOURCE_SHA256: 81a3cc960fa134f3abc488280a769473a2f49186bcafa597a9f5aaefd4e69a89
+
+jobs:
+  build:
+    name: Build Rust for Linux and Windows
+    if: github.repository == 'littepointR/highplant' && github.ref == 'refs/heads/release/highplant-0.1.1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    outputs:
+      linux: ${{ steps.digests.outputs.linux }}
+      windows: ${{ steps.digests.outputs.windows }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            build/highplant
+            releases/v0.1.1
+      - name: Prepare a draft for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" --json isDraft >/dev/null 2>&1; then
+            test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+            gh release edit "$TAG" --target "$GITHUB_SHA" --notes-file "releases/$TAG/notes.md"
+          else
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "highplant-rust $VERSION" --notes-file "releases/$TAG/notes.md"
+          fi
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Compile the plugin and editor tests
+        working-directory: build/highplant
+        run: |
+          python -m pip install -r requirements.txt
+          go install github.com/akavel/rsrc@v0.10.2
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          (cd launcher && go test ./...)
+          PYTHONPATH=tests python - <<'PY'
+          import os
+          from pathlib import Path
+          from assemble import VERSION, compile_plugin
+          from integration import compile_probe
+          assert VERSION == os.environ["VERSION"]
+          cache = Path(os.environ["RUNNER_TEMP"], "cache")
+          cache.mkdir(exist_ok=True)
+          compile_plugin(cache, Path("plugin.jar").resolve(), "rust")
+          compile_probe(cache, Path("plugin.jar").resolve(), Path("probe.jar").resolve())
+          PY
+      - uses: actions/upload-artifact@v6
+        with:
+          name: rust-editor-test
+          path: build/highplant/probe.jar
+          if-no-files-found: error
+          retention-days: 7
+      - name: Build both portable archives
+        run: |
+          for platform in linux-x64 windows-x64; do
+            python build/highplant/assemble.py --cache "$RUNNER_TEMP/cache" --output dist --plugin build/highplant/plugin.jar \
+              --edition rust --platform "$platform"
+          done
+      - name: Verify and attach the runtime sources and archives
+        id: digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.1.0 -p "$SOURCES" -D dist
+          cd dist
+          echo "$SOURCE_SHA256  $SOURCES" | sha256sum --check
+          linux="highplant-rust-$VERSION-linux-x64.tar.gz"
+          windows="highplant-rust-$VERSION-windows-x64.zip"
+          echo "linux=$(sha256sum "$linux" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          echo "windows=$(sha256sum "$windows" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+          gh release upload "$TAG" "$linux" "$windows" "$SOURCES" --clobber
+
+  verify:
+    needs: build
+    name: Test the installed Rust IDE on ${{ matrix.platform }}
+    runs-on: ${{ matrix.platform == 'windows-x64' && 'windows-latest' || 'ubuntu-24.04' }}
+    timeout-minutes: 35
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux-x64, windows-x64]
+    defaults:
+      run:
+        shell: bash
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      DIGEST: ${{ matrix.platform == 'windows-x64' && needs.build.outputs.windows || needs.build.outputs.linux }}
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: build/highplant/tests
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v7
+        with:
+          name: rust-editor-test
+      - name: Download the exact build from the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GH_REPO/releases" | jq -e --arg tag "$TAG" '.[] | select(.draft and .tag_name == $tag)' > assets.json
+          gh release download "$TAG" -p "highplant-rust-$VERSION-$PLATFORM.*" -D dist
+          files=(dist/highplant-rust-*)
+          test "${#files[@]}" -eq 1
+          echo "$DIGEST  ${files[0]}" | sha256sum --check
+      - name: Check the launcher, Cargo, editor and LLDB
+        run: |
+          rustup component add rust-src rustfmt clippy
+          cmd=(python build/highplant/tests/archives.py dist assets.json "$VERSION" "$PLATFORM" --rust-probe probe.jar)
+          if [[ "$PLATFORM" == linux-x64 ]]; then
+            xvfb-run -a -s "-screen 0 1600x1000x24" "${cmd[@]}"
+          else
+            "${cmd[@]}"
+          fi
+
+  checksums:
+    needs: [build, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Record the verified digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LINUX: ${{ needs.build.outputs.linux }}
+          WINDOWS: ${{ needs.build.outputs.windows }}
+        run: |
+          {
+            echo "$SOURCE_SHA256  $SOURCES"
+            echo "$LINUX  highplant-rust-$VERSION-linux-x64.tar.gz"
+            echo "$WINDOWS  highplant-rust-$VERSION-windows-x64.zip"
+          } > SHA256SUMS
+          gh api "repos/$GH_REPO/releases" | jq -r --arg tag "$TAG" '
+            .[] | select(.draft and .tag_name == $tag) | .assets[] | select(.name != "SHA256SUMS") |
+            (.digest | ltrimstr("sha256:")) + "  " + .name' | LC_ALL=C sort -k2 > current
+          diff -u SHA256SUMS current
+          gh release upload "$TAG" SHA256SUMS --clobber

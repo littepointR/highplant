@@ -48,6 +48,7 @@ import com.intellij.psi.PsiManager
 import com.intellij.refactoring.rename.RenameHandlerRegistry
 import com.intellij.xdebugger.XDebuggerManager
 import com.intellij.xdebugger.XDebuggerUtil
+import com.intellij.xdebugger.XSourcePosition
 import com.intellij.xdebugger.evaluation.XDebuggerEvaluator
 import com.intellij.xdebugger.frame.XCompositeNode
 import com.intellij.xdebugger.frame.XValue
@@ -87,6 +88,23 @@ class CloseProbe : ProjectCloseListener {
   override fun projectClosed(project: Project) {
     logger<CloseProbe>().info("Highplant test project closed")
   }
+}
+
+internal suspend fun debugValue(evaluator: XDebuggerEvaluator, expression: String, position: XSourcePosition): String {
+  val evaluated = CompletableDeferred<String>()
+  evaluator.evaluate(expression, object : XDebuggerEvaluator.XEvaluationCallback {
+    override fun errorOccurred(errorMessage: String) {
+      evaluated.completeExceptionally(IllegalStateException(errorMessage))
+    }
+    override fun evaluated(result: XValue) {
+      val node = Proxy.newProxyInstance(XValueNode::class.java.classLoader, arrayOf(XValueNode::class.java)) { _, method, args ->
+        if (method.name == "setPresentation") evaluated.complete(args!![2].toString())
+        if (method.name == "isObsolete") false else null
+      } as XValueNode
+      result.computePresentation(node, XValuePlace.TREE)
+    }
+  }, position)
+  return withTimeout(10_000) { evaluated.await() }
 }
 
 class Probe : ProjectActivity {
@@ -436,21 +454,8 @@ class Probe : ProjectActivity {
     val names = withTimeout(10_000) { locals.await() }
     log("Frame variables " + names)
     check("answer" in names)
-    val evaluated = CompletableDeferred<String>()
     val evaluator = requireNotNull(frame.evaluator)
-    evaluator.evaluate("answer", object : XDebuggerEvaluator.XEvaluationCallback {
-      override fun errorOccurred(errorMessage: String) {
-        evaluated.completeExceptionally(IllegalStateException(errorMessage))
-      }
-      override fun evaluated(result: XValue) {
-        val node = Proxy.newProxyInstance(XValueNode::class.java.classLoader, arrayOf(XValueNode::class.java)) { _, method, args ->
-          if (method.name == "setPresentation") evaluated.complete(args!![2].toString())
-          if (method.name == "isObsolete") false else null
-        } as XValueNode
-        result.computePresentation(node, XValuePlace.TREE)
-      }
-    }, pos)
-    val value = withTimeout(10_000) { evaluated.await() }
+    val value = debugValue(evaluator, "answer", pos)
     log("Evaluated answer = $value")
     check(value.contains("42"))
     // LLDB can stop several times on the same Rust macro.

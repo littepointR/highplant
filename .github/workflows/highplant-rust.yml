@@ -145,10 +145,34 @@ jobs:
           files=(dist/highplant-rust-*)
           test "${#files[@]}" -eq 1
           echo "$DIGEST  ${files[0]}" | sha256sum --check
+      - name: Prepare a Cortex-M0 simulator for the debugger test
+        working-directory: ${{ runner.temp }}
+        run: |
+          release=xpack-qemu-arm-9.2.4-1
+          if [[ "$PLATFORM" == linux-x64 ]]; then
+            archive="$release-linux-x64.tar.gz"
+            digest=203dc2c71e25fcf97b95181328e9b888cc8092ff404bffd4d267b9defabcb698
+            program=qemu-system-arm
+          else
+            archive="$release-win32-x64.zip"
+            digest=f029d6549fabe5b0ddce07921832bb97a20f56d54b63c8f4d3d5e82c3c8eae33
+            program=qemu-system-arm.exe
+          fi
+          curl --fail --retry 3 --location --proto '=https' -o "$archive" \
+            "https://github.com/xpack-dev-tools/qemu-arm-xpack/releases/download/v9.2.4-1/$archive"
+          echo "$digest  $archive" | sha256sum --check
+          if [[ "$PLATFORM" == linux-x64 ]]; then
+            tar -xzf "$archive"
+          else
+            unzip -q "$archive"
+          fi
+          "$release/bin/$program" --version
+          echo "HIGHPLANT_TEST_QEMU=$RUNNER_TEMP/$release/bin/$program" >> "$GITHUB_ENV"
       - name: Check the launcher, Cargo, editor and LLDB
         env:
           HIGHPLANT_TEST_ARM: '1'
         run: |
+          test -n "$HIGHPLANT_TEST_QEMU"
           rustup component add rust-src rustfmt clippy
           rustup target add thumbv6m-none-eabi
           cmd=(python build/highplant/tests/archives.py dist assets.json "$VERSION" "$PLATFORM" --rust-probe probe.jar)

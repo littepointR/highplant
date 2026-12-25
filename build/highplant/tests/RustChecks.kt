@@ -612,7 +612,21 @@ internal class RustChecks(private val project: Project, private val file: Virtua
     Files.writeString(root.resolve(".cargo/config.toml"), """
       [build]
       target = "thumbv6m-none-eabi"
-      rustflags = ["-C", "link-arg=-eReset"]
+      rustflags = ["-C", "link-arg=-Tlayout.x"]
+    """.trimIndent())
+    Files.writeString(root.resolve("layout.x"), """
+      ENTRY(Reset)
+      MEMORY {
+        FLASH : ORIGIN = 0, LENGTH = 256K
+        RAM : ORIGIN = 0x20000000, LENGTH = 16K
+      }
+      SECTIONS {
+        .vectors 0 : { LONG(0x20004000); LONG(Reset); } > FLASH
+        .text : { *(.text .text.*); *(.rodata .rodata.*); } > FLASH
+        .data : { *(.data .data.*); } > RAM
+        .bss (NOLOAD) : { *(.bss .bss.*); } > RAM
+        /DISCARD/ : { *(.ARM.exidx .ARM.exidx.*); }
+      }
     """.trimIndent())
     Files.writeString(manifest, """
       [package]
@@ -642,17 +656,22 @@ internal class RustChecks(private val project: Project, private val file: Virtua
       pub extern "C" fn Reset() -> ! {
           let source = mode();
           core::hint::black_box(source);
-          loop { core::hint::spin_loop() }
+          let mut counter: u32 = 7;
+          loop {
+              let sample = core::hint::black_box(counter);
+              counter = sample.wrapping_add(3);
+          }
       }
     """.trimIndent())
     val source = attach(manifest, main)
     val manager = FileEditorManager.getInstance(project)
     manager.openFile(source, FileEditorOpenRequest.withFocus(true))
+    val image = root.resolve("target/thumbv6m-none-eabi/debug/controller")
     for (usb in listOf(false, true)) {
       val inactive = if (usb) "BAT_MODE" else "USB_MODE"
       waitForFeature("usb", usb, false, inactive)
       build(main)
-      val binary = Files.readAllBytes(root.resolve("target/thumbv6m-none-eabi/debug/controller"))
+      val binary = Files.readAllBytes(image)
       check(binary[18].toInt() == 40 && binary[19].toInt() == 0)
       val text = binary.toString(Charsets.ISO_8859_1)
       check("BAT_MODE" in text && "USB_MODE" !in text)
@@ -667,7 +686,7 @@ internal class RustChecks(private val project: Project, private val file: Virtua
     }
     switchArchitecture(host = true)
     build(main)
-    check(Files.readAllBytes(root.resolve("target/thumbv6m-none-eabi/debug/controller"))[18].toInt() == 40)
+    check(Files.readAllBytes(image)[18].toInt() == 40)
     switchArchitecture(host = false)
     manager.openFile(file, FileEditorOpenRequest.withFocus(true))
     val config = cargo.save("ARM", "firmware/Cargo.toml", "controller · bin · controller", "usb")
@@ -677,10 +696,14 @@ internal class RustChecks(private val project: Project, private val file: Virtua
     withContext(Dispatchers.EDT) { runs.selectedConfiguration = config }
     try {
       build(null)
-      val binary = Files.readAllBytes(root.resolve("target/thumbv6m-none-eabi/debug/controller"))
+      val binary = Files.readAllBytes(image)
       val text = binary.toString(Charsets.ISO_8859_1)
       check("USB_MODE" in text && "BAT_MODE" !in text)
       log("The main build action used the saved ARM configuration and its explicit feature")
+      System.getenv("HIGHPLANT_TEST_QEMU")?.let { emulator ->
+        val line = Files.readAllLines(main).indexOfFirst { "counter = sample" in it }
+        LaunchChecks(project, cargo, log).firmware(emulator, image, source, line)
+      }
     }
     finally {
       withContext(Dispatchers.EDT) { runs.selectedConfiguration = previous }

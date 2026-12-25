@@ -1,6 +1,8 @@
 // This test runs only in a disposable IDE profile.
 package io.highplant.tests
 
+import com.google.gson.JsonElement
+import com.google.gson.JsonParser
 import com.intellij.execution.RunManager
 import com.intellij.execution.RunnerAndConfigurationSettings
 import com.intellij.execution.actions.ConfigurationContext
@@ -25,6 +27,7 @@ import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.PsiManager
 import com.intellij.psi.search.GlobalSearchScope
+import com.intellij.xdebugger.XDebugSession
 import com.intellij.xdebugger.XDebuggerManager
 import com.intellij.xdebugger.XDebuggerUtil
 import io.highplant.NativeBreakpoint
@@ -205,17 +208,80 @@ internal class LaunchChecks(
     log("The test tree located the panic and reran only the failed case")
   }
 
-  private suspend fun debug(file: VirtualFile, saved: RunnerAndConfigurationSettings, line: Int) {
+  suspend fun firmware(emulator: String, image: Path, source: VirtualFile, line: Int) = withContext(Dispatchers.IO) {
+    val board = ProcessBuilder(emulator, "-machine", "microbit", "-display", "none", "-serial", "none", "-monitor", "none",
+                               "-S", "-kernel", image.toString(), "-gdb", "tcp:127.0.0.1:0", "-qmp", "stdio")
+      .redirectError(ProcessBuilder.Redirect.INHERIT).start()
+    try {
+      val monitor = board.inputStream.bufferedReader()
+      suspend fun query(command: String): JsonElement = withTimeout(15_000) {
+        board.outputStream.write("{\"execute\":\"$command\"}\n".toByteArray())
+        board.outputStream.flush()
+        var result: JsonElement? = null
+        while (result == null) {
+          check(board.isAlive) { "QEMU exited during $command" }
+          if (monitor.ready()) {
+            val response = JsonParser.parseString(monitor.readLine()).asJsonObject
+            check(!response.has("error")) { response }
+            result = response["return"]
+          }
+          else delay(50)
+        }
+        result
+      }
+      suspend fun socket() = query("query-chardev").asJsonArray.single { it.asJsonObject["label"].asString == "gdb" }
+        .asJsonObject["filename"].asString
+      query("qmp_capabilities")
+      val address = socket().removePrefix("disconnected:tcp:").substringBefore(',')
+      check(address.startsWith("127.0.0.1:")) { address }
+      val saved = cargo.save("Remote ARM", "firmware/Cargo.toml", "controller · bin · controller", "usb",
+                             triple = "thumbv6m-none-eabi", remote = address)
+      debug(source, saved, line, remote = true)
+      check(socket().startsWith("disconnected:"))
+      check(query("query-status").asJsonObject["running"].asBoolean)
+      log("Detached from the simulated Cortex-M0 and kept the board running")
+    }
+    finally {
+      board.destroyForcibly()
+    }
+  }
+
+  private suspend fun checkBoard(session: XDebugSession, file: VirtualFile, line: Int) {
+    suspend fun resume() {
+      val previous = session.suspendContext
+      withContext(Dispatchers.EDT) { session.resume() }
+      withTimeout(20_000) {
+        while (!session.isSuspended || session.suspendContext === previous || session.currentPosition == null) {
+          check(!session.isStopped)
+          delay(100)
+        }
+      }
+    }
+    for ((hit, expected) in listOf("7", "10").withIndex()) {
+      if (hit > 0 || session.currentPosition?.line != line) resume()
+      val pos = requireNotNull(session.currentPosition)
+      check(pos.file == file && pos.line == line) { pos }
+      val value = debugValue(requireNotNull(session.currentStackFrame?.evaluator), "counter", pos)
+      log("ARM breakpoint at ${file.name}:${line + 1} with counter = $value")
+      check(value.trim() == expected)
+    }
+    val handler = session.debugProcess.processHandler
+    withContext(Dispatchers.EDT) { session.stop() }
+    withTimeout(15_000) { while (!session.isStopped || !handler.isProcessTerminated) delay(100) }
+  }
+
+  private suspend fun debug(file: VirtualFile, saved: RunnerAndConfigurationSettings, line: Int, remote: Boolean = false) {
     val debugger = XDebuggerManager.getInstance(project)
     val type = XDebuggerUtil.getInstance().findBreakpointType(NativeBreakpoint::class.java)
     val breakpoint = writeAction { debugger.breakpointManager.addLineBreakpoint(type, file.url, line, null) }
     try {
       val output = cargo.execute(saved, debug = true)
-      check("--no-run" in output && "--test smoke" in output)
       withTimeout(45_000) {
-        while (debugger.currentSession?.isSuspended != true) delay(100)
+        while (debugger.currentSession?.isSuspended != true || debugger.currentSession?.currentPosition == null) delay(100)
       }
       val session = requireNotNull(debugger.currentSession)
+      if (remote) return checkBoard(session, file, line)
+      check("--no-run" in output && "--test smoke" in output)
       val position = requireNotNull(session.currentPosition)
       check(position.file == file && position.line == line)
       log("The exact test stopped at " + file.name + ":" + (line + 1))

@@ -220,7 +220,7 @@ private class NativeDebug(
             handler.notifyTextAvailable(Text.msg("cargo.debug.attach", remote, program.executable) + "\n", ProcessOutputTypes.SYSTEM)
             connection.attach(mapOf(
               "program" to program.executable.toString(), "sourceLanguages" to listOf("rust"), "stopOnEntry" to true,
-              "processCreateCommands" to listOf("gdb-remote $remote"),
+              "processCreateCommands" to listOf("script lldb.debugger.SetAsync(False)", "gdb-remote $remote"),
             )).orTimeout(30, TimeUnit.SECONDS)
           }
         }.whenComplete { _, error -> if (error != null) fail(error) }

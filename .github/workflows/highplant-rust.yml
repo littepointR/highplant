@@ -164,7 +164,7 @@ jobs:
           if [[ "$PLATFORM" == linux-x64 ]]; then
             tar -xzf "$archive"
           else
-            unzip -q "$archive"
+            python -m zipfile -e "$archive" .
           fi
           "$release/bin/$program" --version
           echo "HIGHPLANT_TEST_QEMU=$RUNNER_TEMP/$release/bin/$program" >> "$GITHUB_ENV"

@@ -49,15 +49,32 @@ internal class NativeType : ConfigurationTypeBase(
 }
 
 internal class NativeOptions : RunConfigurationOptions() {
+  var manifest by string()
+  var packageName by string()
+  var kind by string()
   var target by string()
   var arguments by string()
+  var features by string()
+  var noDefaultFeatures by property(false)
+  var targetTriple by string()
+  var remoteAddress by string()
 }
 
 internal class NativeConfiguration(project: Project, factory: ConfigurationFactory) :
   RunConfigurationBase<NativeOptions>(project, factory, Text.msg("workspace.tool")) {
-  override fun getOptions(): NativeOptions = super.getOptions() as NativeOptions
+  public override fun getOptions(): NativeOptions = super.getOptions() as NativeOptions
 
-  override fun getConfigurationEditor() = object : SettingsEditor<NativeConfiguration>() {
+  private fun usesCargo(): Boolean {
+    if (!rust) return false
+    if (!options.manifest.isNullOrBlank() || !options.target.isNullOrBlank()) return true
+    val cargo = project.service<CargoProject>()
+    return cargo.projectRoot() != null || cargo.executionRoot(null) == null
+  }
+
+  override fun getConfigurationEditor(): SettingsEditor<NativeConfiguration> =
+    if (usesCargo()) CargoRunEditor(project) else NativeRunEditor()
+
+  private class NativeRunEditor : SettingsEditor<NativeConfiguration>() {
     private val target = JTextField(28)
     private val args = JTextField(42)
 
@@ -72,27 +89,29 @@ internal class NativeConfiguration(project: Project, factory: ConfigurationFacto
     }
 
     override fun createEditor(): JComponent = panel {
-      row(Text.msg(if (rust) "settings.bin" else "settings.target")) { cell(target) }
+      if (!rust) row(Text.msg("settings.target")) { cell(target) }
       row(Text.msg("settings.args")) { cell(args) }
       row { comment(Text.msg("run.defaults")) }
     }
   }
 
-  override fun getState(executor: Executor, environment: ExecutionEnvironment): RunProfileState {
+  fun plan(task: Task, source: Path?): BuildPlan {
     if (!TrustedProjects.isProjectTrusted(project)) throw ExecutionException(Text.msg("workspace.trust"))
     val path = project.basePath ?: throw ExecutionException(Text.msg("workspace.open"))
     val defaults = Settings.load(project)
+    if (usesCargo()) return cargoPlan(project, options, defaults, task)
     val settings = defaults.copy(
       target = options.target.orEmpty().ifBlank { defaults.target },
       args = options.arguments.orEmpty().ifBlank { defaults.args },
     )
+    return BuildPlan(Path.of(path), source, settings, task)
+  }
+
+  override fun getState(executor: Executor, environment: ExecutionEnvironment): RunProfileState {
     val task = if (executor.id == DefaultDebugExecutor.EXECUTOR_ID) Task.DEBUG else Task.RUN
     return RunProfileState { _, _ ->
-      val selected = FileEditorManager.getInstance(project).selectedFiles.firstOrNull { it.isInLocalFileSystem }
-      val source = selected?.toNioPath()
-      val root = if (rust) project.service<CargoProject>().executionRoot(source) ?: throw ExecutionException(Text.msg("cargo.unlinked"))
-                 else Path.of(path)
-      prepareTask(project, BuildPlan(root, source, settings, task), name)
+      val selected = if (usesCargo()) null else FileEditorManager.getInstance(project).selectedFiles.firstOrNull { it.isInLocalFileSystem }
+      prepareTask(project, plan(task, selected?.toNioPath()), name)
     }
   }
 }
@@ -139,6 +158,10 @@ internal fun ensureRunConfiguration(project: Project) {
     val previous = manager.selectedConfiguration
     val label = Text.msg("workspace.tool") + " · " + project.name
     val config = manager.createConfiguration(label, NativeType::class.java)
+    if (rust) {
+      val root = project.service<CargoProject>().projectRoot() ?: return
+      (config.configuration as NativeConfiguration).options.manifest = manifestPath(project, root)
+    }
     manager.addConfiguration(config)
     if (previous == null) manager.selectedConfiguration = config
   }

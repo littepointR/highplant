@@ -1,7 +1,10 @@
 // Copyright highplant contributors. Licensed under Apache-2.0.
 package io.highplant
 
+import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.execution.DefaultExecutionResult
+import com.intellij.execution.ExecutionException
+import com.intellij.execution.RunManager
 import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.execution.executors.DefaultRunExecutor
 import com.intellij.execution.filters.RegexpFilter
@@ -175,8 +178,11 @@ internal class ReloadAction : ToolAction(Task.RELOAD)
 internal abstract class ToolAction(private val task: Task) : DumbAwareAction() {
   override fun getActionUpdateThread() = ActionUpdateThread.BGT
 
+  private fun usesConfiguration(e: AnActionEvent) =
+    rust && e.place != CARGO_CONTEXT && task in setOf(Task.BUILD, Task.RUN, Task.DEBUG)
+
   override fun update(e: AnActionEvent) {
-    val target = e.getData(TARGET_SELECTION)?.value
+    val target = if (usesConfiguration(e)) null else e.getData(TARGET_SELECTION)?.value
     val canExecute = task !in setOf(Task.RUN, Task.DEBUG) || target?.runnable != false
     e.presentation.isEnabled = e.project?.basePath != null && canExecute
   }
@@ -186,14 +192,28 @@ internal abstract class ToolAction(private val task: Task) : DumbAwareAction() {
     if (!TrustedProjects.isProjectTrusted(project)) return message(project, Text.msg("workspace.trust"))
     val root = project.basePath ?: return message(project, Text.msg("workspace.open"))
     val active = e.getData(CommonDataKeys.VIRTUAL_FILE)?.takeIf { it.isInLocalFileSystem }?.toNioPath()
-    val target = e.getData(TARGET_SELECTION)?.value
+    val configured = usesConfiguration(e)
+    val target = if (configured) null else e.getData(TARGET_SELECTION)?.value
     FileDocumentManager.getInstance().saveAllDocuments()
-    val directory = if (rust) {
-      target?.root ?: e.getData(CARGO_ROOT)?.value ?: project.service<CargoProject>().executionRoot(active)
-      ?: return message(project, Text.msg("cargo.unlinked"))
+    val cargoRoot = if (configured) null else target?.root ?: e.getData(CARGO_ROOT)?.value
+    val config = if (configured) {
+      RunManager.getInstance(project).selectedConfiguration?.configuration as? NativeConfiguration
     }
-    else Path.of(root)
-    val plan = BuildPlan(directory, active, Settings.load(project), task, target)
+    else null
+    val plan = if (config != null) {
+      try {
+        config.plan(task, active)
+      }
+      catch (ex: ExecutionException) {
+        return message(project, ex.message ?: Text.msg("cargo.unlinked"))
+      }
+    }
+    else {
+      val directory = if (rust) cargoRoot ?: project.service<CargoProject>().executionRoot(active)
+                                ?: return message(project, Text.msg("cargo.unlinked"))
+                      else Path.of(root)
+      BuildPlan(directory, active, Settings.load(project), task, target)
+    }
     startTask(project, plan, e.presentation.text ?: Text.msg("workspace.tool"))
   }
 }
@@ -264,8 +284,9 @@ private fun runTask(scope: CoroutineScope, project: Project, plan: BuildPlan, la
       val args = ParametersListUtil.parse(plan.settings.args)
       if (handler.cancelled) return@launch
       if (plan.task == Task.DEBUG) {
+        if (plan.cargo) plan.cargoRun.checkDebugProgram(program.executable)
         withContext(Dispatchers.EDT) {
-          if (!project.isDisposed) startDebug(project, plan.root, program, args)
+          if (!project.isDisposed) startDebug(project, plan.root, program, args, plan.cargoRun.remote)
         }
       }
       else {
@@ -277,7 +298,8 @@ private fun runTask(scope: CoroutineScope, project: Project, plan: BuildPlan, la
       throw ex
     }
     catch (ex: Exception) {
-      Logger.getInstance(BuildHandler::class.java).warn(ex)
+      rethrowControlFlowException(ex)
+      if (ex !is ExecutionException) Logger.getInstance(BuildHandler::class.java).warn(ex)
       result = 1
       handler.notifyTextAvailable(Text.msg("console.error", ex.message ?: ex.javaClass.simpleName) + "\n", ProcessOutputTypes.STDERR)
     }
@@ -315,6 +337,7 @@ private class BuildHandler(private val plan: BuildPlan, private val start: (Buil
   }
 
   fun build(): Int {
+    if (plan.cargo) notifyTextAvailable(Text.msg("cargo.working.directory", plan.root) + "\n", ProcessOutputTypes.SYSTEM)
     for (command in plan.commands()) {
       val code = execute(command)
       if (code != 0) return code

@@ -12,7 +12,6 @@
   <lang.psiStructureViewFactory language="Rust" implementationClass="io.highplant.rust.RustStructure"/>
   <codeInsight.lineMarkerProvider language="Rust" implementationClass="io.highplant.rust.RustFeatureMarker"/>
   <annotator language="Rust" implementationClass="io.highplant.rust.RustSyntaxColors"/>
-  <annotator language="Rust" implementationClass="io.highplant.rust.RustInactiveCode"/>
   <internalHighlightingLayerSupplier implementation="io.highplant.rust.RustInactiveLayer"/>
   <additionalTextAttributes scheme="Default" file="colorSchemes/RustDefault.xml"/>
   <additionalTextAttributes scheme="Darcula" file="colorSchemes/RustDarcula.xml"/>

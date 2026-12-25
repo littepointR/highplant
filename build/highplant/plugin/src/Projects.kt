@@ -5,7 +5,6 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.intellij.ide.util.PropertiesComponent
 import com.intellij.openapi.application.PathManager
-import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.util.EnvironmentUtil
@@ -20,15 +19,13 @@ internal data class Settings(
   val args: String = "",
   val build: String = "",
   val configure: String = "",
-  val features: CargoFeatures = CargoFeatures(),
 ) {
   companion object {
     private val keys = listOf("tools", "target", "args", "build", "configure")
     fun load(project: Project): Settings {
       val p = PropertiesComponent.getInstance(project)
       val values = keys.map { p.getValue("highplant.$it", "") }
-      val features = if (rust) project.service<CargoProject>().features.value else CargoFeatures()
-      return Settings(values[0], values[1], values[2], values[3], values[4], features)
+      return Settings(values[0], values[1], values[2], values[3], values[4])
     }
   }
 
@@ -103,6 +100,7 @@ internal class BuildPlan(
   val task: Task,
   private val focus: NativeTarget? = null,
   private val command: List<String>? = null,
+  val cargoRun: CargoRun = CargoRun(),
 ) {
   private val dir = settings.buildDir(root)
   val cargo = rust && Files.isRegularFile(root.resolve("Cargo.toml"))
@@ -128,19 +126,7 @@ internal class BuildPlan(
 
   private fun rustCommands(): List<List<String>> {
     val cmd = mutableListOf(settings.executable("cargo"))
-    if (command != null) {
-      val beforeArgs = command.takeWhile { it != "--" }
-      cmd.addAll(beforeArgs)
-      if (command.first() in setOf("build", "run", "check", "clippy", "test", "bench", "doc") &&
-          beforeArgs.none { it in setOf("--all-features", "--no-default-features", "--features", "-F") ||
-                            it.startsWith("--features=") || it.startsWith("-F") }) {
-        val pkg = beforeArgs.indexOfFirst { it == "-p" || it == "--package" }
-        val name = if (pkg >= 0) beforeArgs.getOrNull(pkg + 1) else null
-        settings.features.flags(name, "--workspace" in beforeArgs, root).appendTo(cmd)
-      }
-      cmd.addAll(command.drop(beforeArgs.size))
-      return listOf(cmd)
-    }
+    if (command != null) return listOf(cmd + command)
     when (task) {
       Task.BUILD, Task.DEBUG -> cmd.add("build")
       Task.CHECK -> cmd.add("clippy")
@@ -158,12 +144,13 @@ internal class BuildPlan(
     else if (target.isNotBlank() && task in setOf(Task.BUILD, Task.RUN, Task.DEBUG)) {
       cmd.addAll(listOf("--bin", target))
     }
-    if (task in setOf(Task.BUILD, Task.CHECK, Task.RUN, Task.DEBUG, Task.TEST)) {
-      val features = settings.features
-      check(features.packages.isNotEmpty() || features.overrides.isEmpty()) { Text.msg("rust.features.unavailable") }
-      features.flags(focus?.packageName, root = root).appendTo(cmd)
+    if (task in setOf(Task.BUILD, Task.RUN, Task.DEBUG)) {
+      cargoRun.appendTo(cmd)
     }
-    if (task == Task.DEBUG) cmd.add("--message-format=json-render-diagnostics")
+    if (task == Task.DEBUG) {
+      cargoRun.checkDebugTarget(root)
+      cmd.add("--message-format=json-render-diagnostics")
+    }
     if (task == Task.RUN && args.isNotEmpty()) cmd.addAll(listOf("--") + args)
     return listOf(cmd)
   }

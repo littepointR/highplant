@@ -55,7 +55,7 @@ internal fun rustOptions(project: Project, root: Path, bareMetal: Boolean): Map<
     put("reborrowHints", mapOf("enable" to if (RustHint.ADJUSTMENTS.enabled(project)) "mutable" else "never"))
   }
   val model = project.service<CargoProject>()
-  val flags = model.features.value.flags(workspace = true, root = root)
+  val flags = model.features.value.flags(root)
   val cargo = mapOf("features" to flags.names, "noDefaultFeatures" to flags.noDefaults, "allTargets" to !bareMetal)
   return mapOf("inlayHints" to hints, "semanticHighlighting" to mapOf("nonStandardTokens" to true),
                "cargo" to cargo, "cfg" to mapOf("setTest" to !bareMetal))

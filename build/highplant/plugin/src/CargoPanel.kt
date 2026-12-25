@@ -83,6 +83,8 @@ private class CargoRenderer : ColoredTreeCellRenderer() {
   }
 }
 
+internal const val CARGO_CONTEXT = "Highplant.CargoContext"
+
 internal class CargoPanel(private val project: Project) : NativePanel() {
   private val tree = Tree()
   private val expander = DefaultTreeExpander(tree)
@@ -106,7 +108,7 @@ internal class CargoPanel(private val project: Project) : NativePanel() {
       selected.value = item as? NativeTarget
       directory.value = (item as? CargoGroup)?.root ?: selected.value?.root
     }
-    PopupHandler.installPopupMenu(tree, "Highplant.CargoPopup", "Highplant.CargoContext")
+    PopupHandler.installPopupMenu(tree, "Highplant.CargoPopup", CARGO_CONTEXT)
     val tasks = project.service<NativeTasks>()
     object : DoubleClickListener() {
       override fun onDoubleClick(event: MouseEvent): Boolean {
@@ -136,9 +138,10 @@ internal class CargoPanel(private val project: Project) : NativePanel() {
       add(node)
       return node
     }
+    val names = workspaces.groupingBy { it.name }.eachCount()
     for (workspace in workspaces) {
-      val name = workspace.name
       val dir = workspace.root
+      val name = if (names[workspace.name] == 1) workspace.name else workspace.name + " · " + manifestPath(project, dir)
       val item = root.child(CargoGroup(dir, name, dir, true, workspace.error))
       for (pkg in workspace.packages) {
         val parent = if (pkg.directory == dir) item else item.child(CargoGroup(dir, pkg.name, pkg.directory, true))

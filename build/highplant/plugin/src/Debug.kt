@@ -68,9 +68,9 @@ class NativeBreakpoint : XLineBreakpointType<XBreakpointProperties<*>>("highplan
   override fun createBreakpointProperties(file: VirtualFile, line: Int): XBreakpointProperties<*>? = null
 }
 
-internal fun startDebug(project: Project, root: Path, program: Program, args: List<String>): XDebugSession {
+internal fun startDebug(project: Project, root: Path, program: Program, args: List<String>, remote: String): XDebugSession {
   val starter = object : XDebugProcessStarter() {
-    override fun start(session: XDebugSession): XDebugProcess = NativeDebug(session, root, program, args)
+    override fun start(session: XDebugSession): XDebugProcess = NativeDebug(session, root, program, args, remote)
   }
   return XDebuggerManager.getInstance(project).newSessionBuilder(starter)
     .sessionName(Text.msg("debug.title") + " · " + program.name).showTab(true).startSession().session
@@ -91,6 +91,7 @@ private class NativeDebug(
   private val root: Path,
   private val program: Program,
   private val args: List<String>,
+  private val remote: String,
 ) : XDebugProcess(session), IDebugProtocolClient {
   private val pool = AppExecutorUtil.createBoundedApplicationPoolExecutor("Highplant LLDB", 5)
   private val handler = DebugHandler({ adapter?.outputStream }) { stop() }
@@ -208,10 +209,20 @@ private class NativeDebug(
           pathFormat = "path"
           supportsRunInTerminalRequest = false
         }).orTimeout(30, TimeUnit.SECONDS).thenCompose {
-          connection.launch(mapOf(
-            "program" to program.executable.toString(), "cwd" to root.toString(), "args" to args,
-            "terminal" to "console", "sourceLanguages" to if (rust) listOf("rust") else listOf("c", "cpp"),
-          ))
+          if (remote.isEmpty()) {
+            connection.launch(mapOf(
+              "program" to program.executable.toString(), "cwd" to root.toString(), "args" to args,
+              "terminal" to "console", "sourceLanguages" to if (rust) listOf("rust") else listOf("c", "cpp"),
+            ))
+          }
+          else {
+            require(validDebugAddress(remote)) { Text.msg("cargo.remote.invalid") }
+            handler.notifyTextAvailable(Text.msg("cargo.debug.attach", remote, program.executable) + "\n", ProcessOutputTypes.SYSTEM)
+            connection.attach(mapOf(
+              "program" to program.executable.toString(), "sourceLanguages" to listOf("rust"), "stopOnEntry" to true,
+              "processCreateCommands" to listOf("gdb-remote $remote"),
+            )).orTimeout(30, TimeUnit.SECONDS)
+          }
         }.whenComplete { _, error -> if (error != null) fail(error) }
       }
       catch (e: Exception) {
@@ -329,7 +340,7 @@ private class NativeDebug(
     if (connection == null) finish(exitCode)
     else {
       ready.thenCompose {
-        connection.disconnect(DisconnectArguments().apply { terminateDebuggee = true }).orTimeout(3, TimeUnit.SECONDS)
+        connection.disconnect(DisconnectArguments().apply { terminateDebuggee = remote.isEmpty() }).orTimeout(3, TimeUnit.SECONDS)
       }.whenComplete { _, _ -> finish(exitCode) }
     }
   }

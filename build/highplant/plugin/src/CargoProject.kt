@@ -56,6 +56,7 @@ internal class CargoProject(private val project: Project, private val scope: Cor
   private var importJob: Job? = null
   private var sdkJob: Job? = null
   private var analysisJob: Job? = null
+  private var resolveJob: Job? = null
   private var attached: Path? = null
   private val prefs get() = PropertiesComponent.getInstance(project)
   private val manifestsKey = "$MANIFESTS_KEY.${project.locationHash}"
@@ -81,8 +82,8 @@ internal class CargoProject(private val project: Project, private val scope: Cor
     imported.value = all
     val packages = all.flatMap { it.packages }
     val next = if (all.all { it.error == null && it.packages.isNotEmpty() }) selected.value.withPackages(packages)
-               else selected.value.copy(packages = packages)
-    update(next)
+               else CargoFeatures(packages, selected.value.overrides)
+    if (next == selected.value) resolveFeatures(selected.value) else update(next)
   }
 
   fun projectRoot(file: Path? = null): Path? {
@@ -97,6 +98,8 @@ internal class CargoProject(private val project: Project, private val scope: Cor
   }
 
   fun executionRoot(file: Path?): Path? = projectRoot(file) ?: base?.takeUnless { baseDetached }
+
+  fun configuredRoots(): List<Path> = roots
 
   fun attach(directory: Path): Boolean {
     if (!TrustedProjects.isProjectTrusted(project) || directory in roots ||
@@ -139,7 +142,37 @@ internal class CargoProject(private val project: Project, private val scope: Cor
     selected.value = next
     if (previous.overrides != next.overrides) prefs.setList(FEATURES_KEY, next.overrides.sorted())
     DaemonCodeAnalyzer.getInstance(project).restart(this)
-    if (roots.any { previous.flags(workspace = true, root = it) != next.flags(workspace = true, root = it) }) notifyAnalysis()
+    if (roots.any { previous.flags(it) != next.flags(it) }) notifyAnalysis()
+    resolveFeatures(next)
+  }
+
+  private fun resolveFeatures(snapshot: CargoFeatures) {
+    resolveJob?.cancel()
+    val workspaces = snapshot.packages.groupBy { it.root }.filterValues { it.size > 1 }
+    if (workspaces.isEmpty()) return
+    resolveJob = scope.launch(Dispatchers.IO) {
+      delay(250)
+      if (!TrustedProjects.isProjectTrusted(project)) return@launch
+      val settings = Settings.load(project)
+      val resolved = mutableMapOf<Path, Set<String>>()
+      for ((root, packages) in workspaces) {
+        try {
+          val flags = snapshot.flags(root)
+          resolved.putAll(runInterruptible { settings.resolveFeatures(root, packages, flags) })
+        }
+        catch (e: Exception) {
+          rethrowControlFlowException(e)
+          logger<CargoProject>().debug("Cannot resolve offline Cargo features in $root", e)
+        }
+      }
+      val result = snapshot.copy(resolved = resolved)
+      withContext(Dispatchers.EDT) {
+        if (selected.value !== snapshot || project.isDisposed || !TrustedProjects.isProjectTrusted(project)) return@withContext
+        if (result == snapshot) return@withContext
+        selected.value = result
+        DaemonCodeAnalyzer.getInstance(project).restart(this@CargoProject)
+      }
+    }
   }
 
   private fun notifyAnalysis() {
@@ -201,6 +234,7 @@ internal class CargoProject(private val project: Project, private val scope: Cor
           if (relative.startsWith("target/") || relative.startsWith(".idea/")) continue
           when (relative.substringAfterLast('/')) {
             "rust-toolchain", "rust-toolchain.toml" -> toolchain = true
+            "Cargo.lock" -> if (path == "$folder/Cargo.lock") reload = true
             "Cargo.toml" -> {
               if (path == "$base/Cargo.toml" && !baseDetached && Path.of(base) !in roots && event.file?.isValid == true) {
                 scope.launch(Dispatchers.EDT) {

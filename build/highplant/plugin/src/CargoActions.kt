@@ -100,7 +100,10 @@ internal class CargoCommandAction : CargoAction() {
     val entry = TextFieldWithHistory()
     entry.setHistory(listOf("check", "check --workspace", "build", "build --release", "run", "test", "clippy", "fmt", "clean"))
     entry.text = "check"
-    fun args(): List<String> = ParametersListUtil.parse(entry.text.trim()).dropWhile { it == "cargo" }
+    fun args(): List<String> {
+      val words = ParametersListUtil.parse(entry.text.trim())
+      return if (words.firstOrNull() == "cargo") words.drop(1) else words
+    }
     val dialog = object : DialogWrapper(project) {
       init {
         title = Text.msg("cargo.command")
@@ -127,11 +130,15 @@ internal class CargoCommandAction : CargoAction() {
 
 internal class CargoFeaturesAction : CargoAction() {
   override fun perform(project: Project, cargo: CargoProject, event: AnActionEvent) {
-    showCargoFeatures(project, event.getData(CARGO_ROOT)?.value)
+    val target = event.getData(TARGET_SELECTION)?.value
+    val file = event.getData(CommonDataKeys.VIRTUAL_FILE)?.takeIf { it.isInLocalFileSystem }
+    val member = file?.let { cargo.features.value.forFile(it.toNioPath()) }?.pkg
+    val root = event.getData(CARGO_ROOT)?.value ?: member?.root
+    showCargoFeatures(project, root, target?.packageName ?: member?.takeIf { it.root == root }?.name)
   }
 }
 
-internal fun showCargoFeatures(project: Project, root: Path? = null) {
+internal fun showCargoFeatures(project: Project, root: Path? = null, packageName: String? = null) {
   if (!TrustedProjects.isProjectTrusted(project)) return
   val cargo = project.service<CargoProject>()
   var state = cargo.features.value
@@ -143,7 +150,10 @@ internal fun showCargoFeatures(project: Project, root: Path? = null) {
   val packages = ComboBox(state.packages.map {
     if (names[it.name] == 1) it.name else it.name + " · " + it.directory
   }.toTypedArray())
-  packages.selectedIndex = state.packages.indexOfFirst { it.root == root }.coerceAtLeast(0)
+  val selectedPackage = state.packages.firstOrNull { it.root == root && it.name == packageName }
+                        ?: state.packages.firstOrNull { it.root == root && it.directory == root }
+                        ?: state.packages.firstOrNull { it.root == root }
+  packages.selectedIndex = state.packages.indexOf(selectedPackage).coerceAtLeast(0)
   val features = CheckBoxList<String>()
   features.emptyText.setText(Text.msg("rust.features.empty"))
   features.accessibleContext.accessibleName = Text.msg("rust.features")
@@ -180,7 +190,7 @@ internal fun showCargoFeatures(project: Project, root: Path? = null) {
       row { cell(JBScrollPane(features).apply { preferredSize = JBUI.size(420, 245) }).align(Align.FILL) }.resizableRow()
       row {
         link(Text.msg("rust.features.reset")) {
-          state = state.copy(overrides = emptySet())
+          state = CargoFeatures(state.packages)
           render()
         }
       }

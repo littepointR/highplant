@@ -20,7 +20,7 @@ from brand import EDITIONS, icon, image_bytes, raster, splash
 
 BASE = Path(__file__).resolve().parent
 DEPS = json.loads((BASE / "downloads.json").read_text())
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 REPO = "https://github.com/littepointR/highplant"
 NATIVE = {"rust", "cpp"}
 PLATFORMS = {
@@ -287,10 +287,13 @@ def native_tools(cache, edition, platform, home):
     shutil.copy2(BASE / "licenses" / (file + ".txt"), home / "license")
 
 
-def kotlin_compiler(cache):
+def kotlin_compiler(cache, *, toml=False):
   source = platform_tree(cache, "idea")
   compiler = source / "plugins/Kotlin/kotlinc/bin/kotlinc"
-  classes = os.pathsep.join(str(f) for f in sorted((source / "lib").glob("*.jar")))
+  jars = sorted((source / "lib").glob("*.jar"))
+  if toml:
+    jars.append(source / "plugins/toml/lib/intellij.toml.core.jar")
+  classes = os.pathsep.join(str(f) for f in jars)
   return ["bash", compiler, "-jvm-target", "21", "-classpath", classes, "-J-Xmx1900m"]
 
 
@@ -312,7 +315,7 @@ def generate_rust_parser(cache, work):
 def compile_plugin(cache, plugin, edition):
   sources = sorted((BASE / "plugin/src").glob("*.kt"))
   plugin.parent.mkdir(parents=True, exist_ok=True)
-  compiler = kotlin_compiler(cache)
+  compiler = kotlin_compiler(cache, toml=edition == "rust")
   if edition != "rust":
     subprocess.run(compiler + sources + ["-d", plugin], check=True)
     return
@@ -339,6 +342,7 @@ def write_plugin(home, plugin, edition):
   shutil.copy2(plugin, path)
   files = BASE / "plugin/resources"
   extensions = (BASE / "rust/extensions.xml").read_text() if edition == "rust" else ""
+  toml = '<depends optional="true" config-file="highplant-toml.xml">org.toml.lang</depends>' if edition == "rust" else ""
   actions = ""
   if edition == "rust":
     groups = XML.parse(BASE / "rust/actions.xml").getroot()
@@ -351,7 +355,7 @@ def write_plugin(home, plugin, edition):
         content = content.replace("@WINDOW_ICON@", "/icons/cargo.svg" if edition == "rust" else "AllIcons.Nodes.ModuleGroup")
         content = content.replace("@CHECK_ICON@", "/icons/externalLinter.svg" if edition == "rust" else "AllIcons.General.InspectionsOK")
         content = content.replace("@FORMAT_ICON@", "/icons/cargoFormat.svg" if edition == "rust" else "AllIcons.Actions.ReformatCode")
-        content = content.replace("@RUST_EXTENSIONS@", extensions).replace("@RUST_ACTIONS@", actions)
+        content = content.replace("@RUST_EXTENSIONS@", extensions).replace("@RUST_ACTIONS@", actions).replace("@RUST_TOML@", toml)
         jar.writestr(resource.relative_to(files).as_posix(), content)
     if edition == "rust":
       resources = BASE / "rust/resources"

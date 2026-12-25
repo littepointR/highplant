@@ -100,6 +100,8 @@ xvfb-run -a python build/highplant/tests/integration.py \
 Omit `--unpacked` to create an archive.
 The [Rust workflow](.github/workflows/highplant-rust.yml) verifies the archive digests and opens a test project on Linux and Windows.
 It checks the editor, Cargo, the Rust SDK and LLDB before it records the checksums.
+It also checks two stops at a firmware breakpoint and disconnects from a simulated Cortex-M0.
+The workflow uses QEMU for this test only. The IDE packages do not include the simulator.
 The [0.1.0 workflow](.github/workflows/highplant.yml) covers all five editions.
 
 ## Source and licenses

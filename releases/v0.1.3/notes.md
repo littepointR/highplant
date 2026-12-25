@@ -30,8 +30,10 @@ Use **Rerun Failed Rust Tests** to repeat only the failures that match a Cargo t
 
 ## Other changes
 
+- The debugger waits for the GDB connection before it reports the first stop. Use your board tools to load the matching firmware.
 - Press **Ctrl** twice and enter a Cargo command such as `cargo check --offline --lib`. Save the temporary configuration to use it again.
 - Save a manifest to refresh its project. If Cargo reports an error, the tree keeps the last targets until you fix the manifest.
+- Attach another Cargo project without restarting analysis when the new project has no open Rust files.
 - In Rust settings, select the edition for standalone files. Cargo projects keep their own editions.
 
 ## Install

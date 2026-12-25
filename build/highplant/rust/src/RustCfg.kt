@@ -5,6 +5,7 @@ import com.intellij.codeInsight.daemon.LineMarkerInfo
 import com.intellij.codeInsight.daemon.LineMarkerProviderDescriptor
 import com.intellij.codeInsight.daemon.impl.HighlightInfo
 import com.intellij.codeInsight.daemon.impl.InternalLayerSupplier
+import com.intellij.icons.AllIcons
 import com.intellij.lang.ASTNode
 import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.markup.GutterIconRenderer
@@ -19,6 +20,7 @@ import io.highplant.CargoProject
 import io.highplant.PackageFeatures
 import io.highplant.RustColor
 import io.highplant.Text
+import io.highplant.analysisPopup
 import io.highplant.rust.RsElementTypes.*
 import io.highplant.showCargoFeatures
 
@@ -36,10 +38,14 @@ private fun ASTNode.featureName(): String? {
 
 private class CargoCondition(val member: PackageFeatures) {
   val names = linkedSetOf<String>()
+  var platform = false
+    private set
 
   private fun collect(node: ASTNode) {
     when (node.findChildByType(PATH)?.text) {
       "feature" -> node.featureName()?.takeIf { it in member.pkg.definitions }?.let(names::add)
+      "target_arch", "target_os", "target_env", "target_family", "target_vendor", "target_endian", "target_pointer_width",
+      "target_feature", "target_abi", "target_has_atomic", "unix", "windows" -> platform = true
       "not", "all", "any" -> node.arguments().forEach(::collect)
     }
   }
@@ -55,7 +61,7 @@ private class CargoCondition(val member: PackageFeatures) {
       val member = cargo.features.value.forFile(file.toNioPath()) ?: return null
       val result = CargoCondition(member)
       result.collect(condition)
-      return result.takeIf { it.names.isNotEmpty() }
+      return result.takeIf { it.names.isNotEmpty() || it.platform }
     }
   }
 }
@@ -66,6 +72,12 @@ internal class RustFeatureMarker : CargoFeatureMarker() {
     val attribute = element.parent ?: return null
     if (attribute.node.elementType != OUTER_ATTR && attribute.node.elementType != INNER_ATTR) return null
     val cfg = CargoCondition.read(attribute) ?: return null
+    if (cfg.names.isEmpty()) {
+      val title = Text.msg("action.Highplant.AnalysisTarget.text")
+      return LineMarkerInfo(element, element.textRange, AllIcons.General.Settings, { title }, { event, clicked ->
+        analysisPopup(clicked.project, cfg.member.pkg.root)?.show(RelativePoint(event))
+      }, GutterIconRenderer.Alignment.LEFT, { title })
+    }
     return marker(element, cfg.member, cfg.names)
   }
 }

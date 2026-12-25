@@ -14,6 +14,13 @@
   <action id="Highplant.Features" class="io.highplant.CargoFeaturesAction">
     <add-to-group group-id="Highplant.Menu" anchor="before" relative-to-action="Highplant.Options"/>
   </action>
+  <action id="Highplant.Profile" class="io.highplant.CargoProfileAction">
+    <add-to-group group-id="MainToolbarRight" anchor="before" relative-to-action="Highplant.Build"/>
+    <add-to-group group-id="MainToolBar" anchor="before" relative-to-action="Highplant.Build"/>
+  </action>
+  <action id="Highplant.AnalysisTarget" class="io.highplant.CargoAnalysisAction">
+    <add-to-group group-id="Highplant.Menu" anchor="before" relative-to-action="Highplant.Options"/>
+  </action>
   <group id="Highplant.CargoToolbar">
     <reference ref="Highplant.RefreshCargo"/>
     <reference ref="Highplant.Attach"/>
@@ -29,6 +36,8 @@
     <reference ref="Highplant.Options"/>
   </group>
   <group id="Highplant.CargoPopup">
+    <action id="Highplant.CargoSource" class="io.highplant.CargoSourceAction" icon="AllIcons.Actions.EditSource"/>
+    <separator/>
     <reference ref="Highplant.Build"/>
     <reference ref="Highplant.Run"/>
     <reference ref="Highplant.Debug"/>
@@ -36,6 +45,7 @@
     <separator/>
     <reference ref="Highplant.CargoCommand"/>
     <reference ref="Highplant.Features"/>
+    <reference ref="Highplant.AnalysisTarget"/>
     <reference ref="Highplant.Detach"/>
   </group>
 </actions>

@@ -19,18 +19,22 @@ internal data class Settings(
   val args: String = "",
   val build: String = "",
   val configure: String = "",
+  val edition: String = "2021",
 ) {
   companion object {
+    val editions = listOf("2015", "2018", "2021", "2024")
     private val keys = listOf("tools", "target", "args", "build", "configure")
     fun load(project: Project): Settings {
       val p = PropertiesComponent.getInstance(project)
       val values = keys.map { p.getValue("highplant.$it", "") }
-      return Settings(values[0], values[1], values[2], values[3], values[4])
+      val edition = p.getValue("highplant.rust.edition")?.takeIf { it in editions } ?: "2021"
+      return Settings(values[0], values[1], values[2], values[3], values[4], edition)
     }
   }
 
   fun save(project: Project) {
     val store = PropertiesComponent.getInstance(project)
+    if (rust) store.setValue("highplant.rust.edition", edition, "2021")
     keys.zip(listOf(tools, target, args, build, configure)).forEach { (key, value) ->
       store.setValue("highplant.$key", value, "")
     }
@@ -80,6 +84,9 @@ internal enum class Task {
   BUILD, RUN, DEBUG, TEST, CHECK, FORMAT, CLEAN, RELOAD
 }
 
+internal val Task.usesCargoTarget: Boolean
+  get() = this in setOf(Task.BUILD, Task.RUN, Task.DEBUG, Task.TEST, Task.CHECK)
+
 internal data class Program(val name: String, val executable: Path)
 
 internal data class NativeTarget(
@@ -89,8 +96,10 @@ internal data class NativeTarget(
   val source: Path?,
   val executable: Path? = null,
   val root: Path? = null,
+  val requiredFeatures: List<String> = emptyList(),
 ) {
   val runnable: Boolean get() = kind in setOf("bin", "example", "EXECUTABLE")
+  val testable: Boolean get() = kind in setOf("bin", "example", "lib", "test", "bench")
 }
 
 internal class BuildPlan(
@@ -98,7 +107,7 @@ internal class BuildPlan(
   val selected: Path?,
   val settings: Settings,
   val task: Task,
-  private val focus: NativeTarget? = null,
+  val focus: NativeTarget? = null,
   private val command: List<String>? = null,
   val cargoRun: CargoRun = CargoRun(),
 ) {
@@ -111,7 +120,14 @@ internal class BuildPlan(
 
   private val singleOutput = root.resolve(".highplant").resolve(if (SystemInfo.isWindows) "main.exe" else "main")
   private val target = focus?.name ?: settings.target
-  private val args = ParametersListUtil.parse(settings.args)
+  val tests = cargo && (task == Task.TEST || cargoRun.tests)
+  val arguments: List<String> = buildList {
+    if (tests && cargoRun.testNames.isNotEmpty()) {
+      add("--exact")
+      addAll(cargoRun.testNames)
+    }
+    addAll(ParametersListUtil.parse(settings.args))
+  }
   private val rustPrograms = mutableSetOf<Program>()
   private val cargoTargets = mutableListOf<NativeTarget>()
   var packages: List<CargoPackage> = emptyList()
@@ -128,30 +144,30 @@ internal class BuildPlan(
     val cmd = mutableListOf(settings.executable("cargo"))
     if (command != null) return listOf(cmd + command)
     when (task) {
-      Task.BUILD, Task.DEBUG -> cmd.add("build")
+      Task.BUILD, Task.DEBUG -> if (tests) cmd.addAll(listOf("test", "--no-run")) else cmd.add("build")
       Task.CHECK -> cmd.add("clippy")
       Task.FORMAT -> cmd.addAll(listOf("fmt", "--all"))
       Task.CLEAN -> cmd.add("clean")
       Task.TEST -> cmd.add("test")
-      Task.RUN -> cmd.add("run")
+      Task.RUN -> cmd.add(if (tests) "test" else "run")
       Task.RELOAD -> cmd.addAll(listOf("metadata", "--offline", "--no-deps", "--format-version", "1"))
     }
-    if (focus != null && task in setOf(Task.BUILD, Task.RUN, Task.DEBUG, Task.TEST, Task.CHECK)) {
-      focus.packageName?.let { cmd.addAll(listOf("--package", it)) }
-      if (focus.kind == "lib") cmd.add("--lib")
-      else cmd.addAll(listOf("--" + focus.kind, focus.name))
-    }
-    else if (target.isNotBlank() && task in setOf(Task.BUILD, Task.RUN, Task.DEBUG)) {
-      cmd.addAll(listOf("--bin", target))
-    }
-    if (task in setOf(Task.BUILD, Task.RUN, Task.DEBUG)) {
+    if (task.usesCargoTarget) {
+      if (focus != null) {
+        focus.packageName?.let { cmd.addAll(listOf("--package", it)) }
+        if (focus.kind == "lib") cmd.add("--lib")
+        else cmd.addAll(listOf("--" + focus.kind, focus.name))
+      }
+      else if (target.isNotBlank() && task in setOf(Task.BUILD, Task.RUN, Task.DEBUG)) {
+        cmd.addAll(listOf("--bin", target))
+      }
       cargoRun.appendTo(cmd)
     }
     if (task == Task.DEBUG) {
       cargoRun.checkDebugTarget(root)
       cmd.add("--message-format=json-render-diagnostics")
     }
-    if (task == Task.RUN && args.isNotEmpty()) cmd.addAll(listOf("--") + args)
+    if (task in setOf(Task.RUN, Task.TEST) && arguments.isNotEmpty()) cmd.addAll(listOf("--") + arguments)
     return listOf(cmd)
   }
 
@@ -190,7 +206,7 @@ internal class BuildPlan(
   }
 
   private fun format(): List<String> = if (rust) {
-    listOf(settings.executable("rustfmt"), "--edition", "2021", currentFile().toString())
+    listOf(settings.executable("rustfmt"), "--edition", settings.edition, currentFile().toString())
   }
   else listOf(settings.executable("clang-format"), "-i", currentFile().toString())
 
@@ -226,7 +242,7 @@ internal class BuildPlan(
     }
     else {
       cmd.add("-g")
-      if (rust) cmd.addAll(listOf("--edition", "2021"))
+      if (rust) cmd.addAll(listOf("--edition", settings.edition))
       else cmd.add(if (ext == "c") "-std=c17" else "-std=c++20")
       if (task == Task.TEST) cmd.add("--test")
       cmd.addAll(listOf(source.toString(), "-o", singleOutput.toString()))
@@ -252,7 +268,9 @@ internal class BuildPlan(
             "lib", "rlib", "cdylib", "dylib", "staticlib", "proc-macro" -> "lib"
             else -> continue
           }
-          cargoTargets.add(NativeTarget(item["name"].asString, flag, pkg["name"].asString, Path.of(item["src_path"].asString), root = root))
+          val required = item.getAsJsonArray("required-features")?.map { it.asString }.orEmpty()
+          cargoTargets.add(NativeTarget(item["name"].asString, flag, pkg["name"].asString, Path.of(item["src_path"].asString),
+                                        root = root, requiredFeatures = required))
         }
       }
       return true
@@ -260,7 +278,9 @@ internal class BuildPlan(
     val reason = obj["reason"]?.asString ?: return false
     if (reason == "compiler-artifact" && obj["executable"]?.isJsonPrimitive == true) {
       val item = obj.getAsJsonObject("target")
-      if (item.getAsJsonArray("kind").any { it.asString == "bin" || it.asString == "example" }) {
+      val isTest = obj.getAsJsonObject("profile")?.get("test")?.asBoolean == true
+      val matches = focus == null || focus.source == Path.of(item["src_path"].asString)
+      if (matches && tests == isTest && (isTest || item.getAsJsonArray("kind").any { it.asString == "bin" || it.asString == "example" })) {
         rustPrograms.add(Program(item["name"].asString, Path.of(obj["executable"].asString)))
       }
     }

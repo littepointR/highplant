@@ -47,16 +47,19 @@ internal data class CargoWorkspace(
   val packages: List<CargoPackage> = emptyList(),
   val targets: List<NativeTarget> = emptyList(),
   val error: String? = null,
+  val platform: CargoPlatform = CargoPlatform(),
+  val refreshing: Boolean = false,
 ) {
   val name: String get() = packages.firstOrNull { it.directory == root }?.name ?: root.fileName?.toString().orEmpty()
 }
 
 @Service(Service.Level.PROJECT)
 internal class CargoProject(private val project: Project, private val scope: CoroutineScope) {
-  private var importJob: Job? = null
+  private val imports = mutableMapOf<Path, Job>()
+  private val importDispatcher = Dispatchers.IO.limitedParallelism(3)
   private var sdkJob: Job? = null
-  private var analysisJob: Job? = null
-  private var resolveJob: Job? = null
+  private val analysisJobs = mutableMapOf<Path, Job>()
+  private val resolveJobs = mutableMapOf<Path, Job>()
   private var attached: Path? = null
   private val prefs get() = PropertiesComponent.getInstance(project)
   private val manifestsKey = "$MANIFESTS_KEY.${project.locationHash}"
@@ -67,23 +70,41 @@ internal class CargoProject(private val project: Project, private val scope: Cor
   @Volatile private var baseDetached = prefs.getBoolean(DETACHED_KEY)
   private val selected = MutableStateFlow(CargoFeatures(overrides = prefs.getList(FEATURES_KEY).orEmpty().toSet()))
   val features = selected.asStateFlow()
+  private val targets = MutableStateFlow<Map<Path, String>>(emptyMap())
+  val analysisTargets = targets.asStateFlow()
+
+  private fun targetKey(root: Path) = "highplant.rust.analysis." + manifestPath(project, root)
+
+  fun analysisTarget(root: Path): String = targets.value[root] ?: prefs.getValue(targetKey(root), "")
+
+  fun selectAnalysisTarget(root: Path, target: String) {
+    if (!TrustedProjects.isProjectTrusted(project) || root !in roots || target == analysisTarget(root)) return
+    prefs.setValue(targetKey(root), target, "")
+    targets.value = targets.value + (root to target)
+    update(selected.value, root)
+    notifyAnalysis(root)
+    DaemonCodeAnalyzer.getInstance(project).restart(this)
+  }
+
+  fun workspace(root: Path?): CargoWorkspace? = imported.value.firstOrNull { it.root == root }
 
   suspend fun importWorkspace(plan: BuildPlan) {
-    val workspace = CargoWorkspace(plan.root, plan.packages, plan.targets())
+    val platform = CargoPlatform.read(plan.root, workspace(plan.root)?.platform?.rust)
+    val workspace = CargoWorkspace(plan.root, plan.packages, plan.targets(), platform = platform)
     withContext(Dispatchers.EDT) {
       if (project.isDisposed || plan.root !in roots) return@withContext
       install(roots.map { dir ->
         if (dir == plan.root) workspace else imported.value.firstOrNull { it.root == dir } ?: CargoWorkspace(dir)
-      })
+      }, plan.root)
     }
   }
 
-  private fun install(all: List<CargoWorkspace>) {
+  private fun install(all: List<CargoWorkspace>, reloaded: Path? = null) {
     imported.value = all
     val packages = all.flatMap { it.packages }
     val next = if (all.all { it.error == null && it.packages.isNotEmpty() }) selected.value.withPackages(packages)
                else CargoFeatures(packages, selected.value.overrides)
-    if (next == selected.value) resolveFeatures(selected.value) else update(next)
+    update(next, reloaded)
   }
 
   fun projectRoot(file: Path? = null): Path? {
@@ -116,14 +137,15 @@ internal class CargoProject(private val project: Project, private val scope: Cor
   }
 
   private fun changeRoots(updated: List<Path>) {
-    importJob?.cancel()
     roots = updated
     prefs.setValue(DETACHED_KEY, baseDetached, false)
     PropertiesComponent.getInstance().setList(manifestsKey, updated.filter { it != base }.map(Path::toString))
     install(updated.map { dir -> imported.value.firstOrNull { it.root == dir } ?: CargoWorkspace(dir) })
-    refreshTargets(false)
+    refreshTargets(false, updated.filter { workspace(it)?.packages.isNullOrEmpty() }.toSet())
     if (updated.isNotEmpty()) ensureRunConfiguration(project)
-    analysisJob?.cancel()
+    for (root in resolveJobs.keys - updated.toSet()) resolveJobs.remove(root)?.cancel()
+    analysisJobs.values.forEach { it.cancel() }
+    analysisJobs.clear()
     restart(project)
     ToolWindowManager.getInstance(project).getToolWindow("Cargo")?.show()
   }
@@ -136,50 +158,58 @@ internal class CargoProject(private val project: Project, private val scope: Cor
     update(features.withPackages(selected.value.packages))
   }
 
-  private fun update(next: CargoFeatures) {
+  private fun update(next: CargoFeatures, reloaded: Path? = null) {
+    if (!TrustedProjects.isProjectTrusted(project)) return
     val previous = selected.value
-    if (next == previous || !TrustedProjects.isProjectTrusted(project)) return
-    selected.value = next
-    if (previous.overrides != next.overrides) prefs.setList(FEATURES_KEY, next.overrides.sorted())
-    DaemonCodeAnalyzer.getInstance(project).restart(this)
-    if (roots.any { previous.flags(it) != next.flags(it) }) notifyAnalysis()
-    resolveFeatures(next)
+    val changed = roots.filter { previous.flags(it) != next.flags(it) }
+    val refresh = changed.toMutableSet()
+    if (reloaded != null) refresh.add(reloaded)
+    val retained = next.packages.filter { it.root !in refresh }.mapTo(mutableSetOf()) { it.directory }
+    val state = next.copy(resolved = previous.resolved.filterKeys { it in retained })
+    if (state != previous) {
+      selected.value = state
+      if (previous.overrides != state.overrides) prefs.setList(FEATURES_KEY, state.overrides.sorted())
+      DaemonCodeAnalyzer.getInstance(project).restart(this)
+    }
+    changed.forEach(::notifyAnalysis)
+    refresh.forEach(::resolveFeatures)
   }
 
-  private fun resolveFeatures(snapshot: CargoFeatures) {
-    resolveJob?.cancel()
-    val workspaces = snapshot.packages.groupBy { it.root }.filterValues { it.size > 1 }
-    if (workspaces.isEmpty()) return
-    resolveJob = scope.launch(Dispatchers.IO) {
+  private fun resolveFeatures(root: Path) {
+    resolveJobs.remove(root)?.cancel()
+    val snapshot = selected.value
+    val packages = snapshot.packages.filter { it.root == root }
+    if (packages.size < 2) return
+    val flags = snapshot.flags(root)
+    val target = analysisTarget(root)
+    resolveJobs[root] = scope.launch(importDispatcher) {
       delay(250)
       if (!TrustedProjects.isProjectTrusted(project)) return@launch
       val settings = Settings.load(project)
-      val resolved = mutableMapOf<Path, Set<String>>()
-      for ((root, packages) in workspaces) {
-        try {
-          val flags = snapshot.flags(root)
-          resolved.putAll(runInterruptible { settings.resolveFeatures(root, packages, flags) })
-        }
-        catch (e: Exception) {
-          rethrowControlFlowException(e)
-          logger<CargoProject>().debug("Cannot resolve offline Cargo features in $root", e)
-        }
+      val resolved = try {
+        runInterruptible { settings.resolveFeatures(root, packages, flags, target) }
       }
-      val result = snapshot.copy(resolved = resolved)
+      catch (e: Exception) {
+        rethrowControlFlowException(e)
+        logger<CargoProject>().debug("Cannot resolve offline Cargo features in $root", e)
+        return@launch
+      }
+      if (resolved.isEmpty()) return@launch
       withContext(Dispatchers.EDT) {
-        if (selected.value !== snapshot || project.isDisposed || !TrustedProjects.isProjectTrusted(project)) return@withContext
-        if (result == snapshot) return@withContext
-        selected.value = result
+        if (project.isDisposed || root !in roots || !TrustedProjects.isProjectTrusted(project)) return@withContext
+        val current = selected.value
+        selected.value = current.copy(resolved = current.resolved + resolved)
         DaemonCodeAnalyzer.getInstance(project).restart(this@CargoProject)
       }
     }
   }
 
-  private fun notifyAnalysis() {
-    analysisJob?.cancel()
-    analysisJob = scope.launch {
+  private fun notifyAnalysis(root: Path) {
+    analysisJobs[root]?.cancel()
+    analysisJobs[root] = scope.launch {
       delay(200)
       val clients = LspClientManager.getInstance(project).getClients(NativeLanguage::class.java)
+        .filter { (it.descriptor as? NativeServer)?.root == root }
       if (clients.any { it.state == LspServerState.Initializing }) {
         restart(project)
         return@launch
@@ -224,7 +254,7 @@ internal class CargoProject(private val project: Project, private val scope: Cor
     })
     ApplicationManager.getApplication().messageBus.connect(scope).subscribe(VirtualFileManager.VFS_CHANGES, object : BulkFileListener {
       override fun after(events: List<VFileEvent>) {
-        var reload = false
+        val reload = mutableSetOf<Path>()
         var toolchain = false
         val directories = (roots.map { it.toString().replace('\\', '/') } + base).distinct().sortedByDescending { it.length }
         for (event in events) {
@@ -232,26 +262,27 @@ internal class CargoProject(private val project: Project, private val scope: Cor
           val folder = directories.firstOrNull { path.startsWith("$it/") } ?: continue
           val relative = path.substring(folder.length + 1)
           if (relative.startsWith("target/") || relative.startsWith(".idea/")) continue
+          val root = Path.of(folder)
           when (relative.substringAfterLast('/')) {
             "rust-toolchain", "rust-toolchain.toml" -> toolchain = true
-            "Cargo.lock" -> if (path == "$folder/Cargo.lock") reload = true
+            "Cargo.lock" -> if (path == "$folder/Cargo.lock") reload.add(root)
             "Cargo.toml" -> {
               if (path == "$base/Cargo.toml" && !baseDetached && Path.of(base) !in roots && event.file?.isValid == true) {
                 scope.launch(Dispatchers.EDT) {
                   if (!project.isDisposed && !baseDetached) attach(Path.of(base))
                 }
               }
-              else reload = true
+              else reload.add(root)
             }
             "config", "config.toml" -> if (relative.startsWith(".cargo/")) toolchain = true
-            else -> if (event !is VFileContentChangeEvent && relative.endsWith(".rs")) reload = true
+            else -> if (event !is VFileContentChangeEvent && relative.endsWith(".rs")) reload.add(root)
           }
         }
         if (toolchain) {
           refreshToolchain(false)
           restart(project)
         }
-        else if (reload) refreshTargets(true)
+        else if (reload.isNotEmpty()) refreshTargets(true, reload)
       }
     })
     showOnFirstOpen()
@@ -290,31 +321,38 @@ internal class CargoProject(private val project: Project, private val scope: Cor
         }
       }
     }
-    refreshTargets(false)
+    refreshTargets(false, roots.toSet(), refreshCompiler = true)
   }
 
   @Synchronized
-  fun refreshTargets(debounce: Boolean) {
-    val linked = roots
-    importJob?.cancel()
-    importJob = scope.launch(Dispatchers.IO) {
-      if (debounce) delay(450)
-      if (!TrustedProjects.isProjectTrusted(project)) return@launch
-      val settings = Settings.load(project)
-      val all = linked.map { root -> readWorkspace(root, settings) }
-      withContext(Dispatchers.EDT) {
-        if (!project.isDisposed && linked == roots) install(all)
+  private fun refreshTargets(debounce: Boolean, changed: Set<Path>, refreshCompiler: Boolean = false) {
+    for (root in imports.keys - roots.toSet()) imports.remove(root)?.cancel()
+    for (root in roots.filter { it in changed }) {
+      imports[root]?.cancel()
+      imports[root] = scope.launch(Dispatchers.EDT) {
+        if (debounce) delay(450)
+        if (project.isDisposed || !TrustedProjects.isProjectTrusted(project)) return@launch
+        val previous = workspace(root) ?: CargoWorkspace(root)
+        imported.value = roots.map { if (it == root) previous.copy(refreshing = true) else workspace(it) ?: CargoWorkspace(it) }
+        val next = withContext(importDispatcher) {
+          val compiler = if (refreshCompiler) null else previous.platform.rust
+          readWorkspace(root, Settings.load(project), compiler)
+        }
+        if (project.isDisposed || root !in roots || !TrustedProjects.isProjectTrusted(project)) return@launch
+        val result = if (next.error == null) next else previous.copy(error = next.error, refreshing = false)
+        install(imported.value.map { if (it.root == root) result else it }, root.takeIf { next.error == null })
       }
     }
   }
 
-  private suspend fun readWorkspace(root: Path, settings: Settings): CargoWorkspace {
+  private suspend fun readWorkspace(root: Path, settings: Settings, compiler: RustPlatforms?): CargoWorkspace {
     if (!Files.isRegularFile(root.resolve("Cargo.toml"))) return CargoWorkspace(root, error = Text.msg("targets.manifest"))
     try {
       val plan = BuildPlan(root, null, settings, Task.RELOAD)
       val output = runInterruptible { settings.capture(root, plan.commands().single(), 30_000) }
       if (!output.isTimeout && output.exitCode == 0 && output.stdoutLines.any(plan::recordCargoOutput)) {
-        return CargoWorkspace(root, plan.packages, plan.targets())
+        val rust = compiler ?: runInterruptible { RustPlatforms.detect(root, settings) }
+        return CargoWorkspace(root, plan.packages, plan.targets(), platform = CargoPlatform.read(root, rust))
       }
       return CargoWorkspace(root, error = output.stderrLines.firstOrNull { it.isNotBlank() } ?: Text.msg("rust.load.failed"))
     }

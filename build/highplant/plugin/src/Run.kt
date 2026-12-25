@@ -54,6 +54,12 @@ internal class NativeOptions : RunConfigurationOptions() {
   var kind by string()
   var target by string()
   var arguments by string()
+  var cargoArguments by string()
+  var profile by string()
+  var addRequiredFeatures by property(true)
+  var tests by property(false)
+  var testName by string()
+  var command by string()
   var features by string()
   var noDefaultFeatures by property(false)
   var targetTriple by string()
@@ -72,7 +78,11 @@ internal class NativeConfiguration(project: Project, factory: ConfigurationFacto
   }
 
   override fun getConfigurationEditor(): SettingsEditor<NativeConfiguration> =
-    if (usesCargo()) CargoRunEditor(project) else NativeRunEditor()
+    when {
+      !usesCargo() -> NativeRunEditor()
+      !options.command.isNullOrBlank() -> CargoCommandEditor(project)
+      else -> CargoRunEditor(project)
+    }
 
   private class NativeRunEditor : SettingsEditor<NativeConfiguration>() {
     private val target = JTextField(28)
@@ -111,7 +121,7 @@ internal class NativeConfiguration(project: Project, factory: ConfigurationFacto
     val task = if (executor.id == DefaultDebugExecutor.EXECUTOR_ID) Task.DEBUG else Task.RUN
     return RunProfileState { _, _ ->
       val selected = if (usesCargo()) null else FileEditorManager.getInstance(project).selectedFiles.firstOrNull { it.isInLocalFileSystem }
-      prepareTask(project, plan(task, selected?.toNioPath()), name)
+      prepareTask(project, plan(task, selected?.toNioPath()), name, this)
     }
   }
 }
@@ -119,7 +129,7 @@ internal class NativeConfiguration(project: Project, factory: ConfigurationFacto
 internal class NativeDebugRunner : ProgramRunner<RunnerSettings> {
   override fun getRunnerId(): String = "HighplantLLDB"
   override fun canRun(executorId: String, profile: RunProfile): Boolean =
-    executorId == DefaultDebugExecutor.EXECUTOR_ID && profile is NativeConfiguration
+    executorId == DefaultDebugExecutor.EXECUTOR_ID && profile is NativeConfiguration && profile.options.command.isNullOrBlank()
 
   override fun execute(environment: ExecutionEnvironment) {
     val state = environment.state ?: return

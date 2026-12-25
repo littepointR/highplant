@@ -56,9 +56,16 @@ internal fun rustOptions(project: Project, root: Path, bareMetal: Boolean): Map<
   }
   val model = project.service<CargoProject>()
   val flags = model.features.value.flags(root)
-  val cargo = mapOf("features" to flags.names, "noDefaultFeatures" to flags.noDefaults, "allTargets" to !bareMetal)
+  val target = model.analysisTarget(root)
+  val hostTests = if (target.isEmpty()) !bareMetal else !isBareMetal(target)
+  val cargo = buildMap<String, Any> {
+    put("features", flags.names)
+    put("noDefaultFeatures", flags.noDefaults)
+    put("allTargets", hostTests)
+    if (target.isNotEmpty()) put("target", target)
+  }
   return mapOf("inlayHints" to hints, "semanticHighlighting" to mapOf("nonStandardTokens" to true),
-               "cargo" to cargo, "cfg" to mapOf("setTest" to !bareMetal))
+               "cargo" to cargo, "cfg" to mapOf("setTest" to hostTests))
 }
 
 internal enum class RustColor(fallback: TextAttributesKey) {

@@ -5,13 +5,18 @@ import com.intellij.ide.DefaultTreeExpander
 import com.intellij.ide.FileIconProvider
 import com.intellij.openapi.actionSystem.ActionGroup
 import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.ActionUpdateThread
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.CustomShortcutSet
 import com.intellij.openapi.actionSystem.DataKey
 import com.intellij.openapi.actionSystem.DataSink
+import com.intellij.openapi.actionSystem.IdeActions
 import com.intellij.openapi.actionSystem.PlatformDataKeys
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.components.service
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorOpenRequest
+import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.IconLoader
 import com.intellij.openapi.vfs.LocalFileSystem
@@ -23,10 +28,12 @@ import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.treeStructure.Tree
 import java.awt.BorderLayout
+import java.awt.event.KeyEvent
 import java.awt.event.MouseEvent
 import java.nio.file.Path
 import javax.swing.Icon
 import javax.swing.JTree
+import javax.swing.KeyStroke
 import javax.swing.tree.DefaultMutableTreeNode
 import javax.swing.tree.DefaultTreeModel
 import javax.swing.tree.TreePath
@@ -65,6 +72,8 @@ internal class CargoFileIcons : FileIconProvider {
 }
 
 private class CargoRenderer : ColoredTreeCellRenderer() {
+  var refreshing: Set<Path> = emptySet()
+
   override fun customizeCellRenderer(tree: JTree, value: Any?, selected: Boolean, expanded: Boolean, leaf: Boolean,
                                      row: Int, hasFocus: Boolean) {
     toolTipText = null
@@ -72,12 +81,21 @@ private class CargoRenderer : ColoredTreeCellRenderer() {
       is CargoGroup -> {
         icon = if (item.header) CargoIcons.project else CargoIcons.targets
         append(item.label, if (item.error == null) SimpleTextAttributes.REGULAR_ATTRIBUTES else SimpleTextAttributes.ERROR_ATTRIBUTES)
+        if (item.header && item.directory == item.root) {
+          if (item.root in refreshing) append("  " + Text.msg("cargo.reload.active"), SimpleTextAttributes.GRAYED_ATTRIBUTES)
+          else if (item.error != null) append("  " + Text.msg("cargo.reload.failed"), SimpleTextAttributes.ERROR_ATTRIBUTES)
+        }
         toolTipText = item.error ?: item.directory.resolve("Cargo.toml").toString()
       }
       is NativeTarget -> {
         icon = CargoIcons.kinds[item.kind]
         append(item.name)
         toolTipText = Text.msg("cargo.target", item.kind, item.source.toString())
+        if (item.requiredFeatures.isNotEmpty()) {
+          val required = Text.msg("cargo.required.label", item.requiredFeatures.joinToString())
+          append("  $required", SimpleTextAttributes.REGULAR_ITALIC_ATTRIBUTES)
+          toolTipText += " · $required"
+        }
       }
     }
   }
@@ -85,8 +103,26 @@ private class CargoRenderer : ColoredTreeCellRenderer() {
 
 internal const val CARGO_CONTEXT = "Highplant.CargoContext"
 
+internal class CargoSourceAction : DumbAwareAction() {
+  override fun getActionUpdateThread() = ActionUpdateThread.BGT
+
+  override fun update(e: AnActionEvent) {
+    e.presentation.isEnabled = e.getData(TARGET_SELECTION)?.value?.source != null
+  }
+
+  override fun actionPerformed(e: AnActionEvent) {
+    val project = e.project ?: return
+    val path = e.getData(TARGET_SELECTION)?.value?.source ?: return
+    project.service<NativeTasks>().scope.launch(Dispatchers.EDT) {
+      val file = withContext(Dispatchers.IO) { LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path) }
+      if (file != null && !project.isDisposed) FileEditorManager.getInstance(project).openFile(file, FileEditorOpenRequest.withFocus(true))
+    }
+  }
+}
+
 internal class CargoPanel(private val project: Project) : NativePanel() {
   private val tree = Tree()
+  private val renderer = CargoRenderer()
   private val expander = DefaultTreeExpander(tree)
   private val selected = MutableStateFlow<NativeTarget?>(null)
   private val directory = MutableStateFlow<Path?>(null)
@@ -100,7 +136,7 @@ internal class CargoPanel(private val project: Project) : NativePanel() {
     add(toolbar.component, BorderLayout.NORTH)
     tree.isRootVisible = false
     tree.showsRootHandles = true
-    tree.cellRenderer = CargoRenderer()
+    tree.cellRenderer = renderer
     tree.model = DefaultTreeModel(DefaultMutableTreeNode())
     tree.selectionModel.selectionMode = TreeSelectionModel.SINGLE_TREE_SELECTION
     tree.addTreeSelectionListener {
@@ -110,14 +146,19 @@ internal class CargoPanel(private val project: Project) : NativePanel() {
     }
     PopupHandler.installPopupMenu(tree, "Highplant.CargoPopup", CARGO_CONTEXT)
     val tasks = project.service<NativeTasks>()
+    val shortcut = manager.getAction(IdeActions.ACTION_EDIT_SOURCE).shortcutSet
+    CargoSourceAction().registerCustomShortcutSet(shortcut, tree, this)
+    object : DumbAwareAction() {
+      override fun actionPerformed(e: AnActionEvent) {
+        selected.value?.let { activateTarget(project, it) }
+      }
+    }.registerCustomShortcutSet(CustomShortcutSet(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0)), tree, this)
     object : DoubleClickListener() {
       override fun onDoubleClick(event: MouseEvent): Boolean {
+        if (!javax.swing.SwingUtilities.isLeftMouseButton(event)) return false
         val node = tree.getPathForLocation(event.x, event.y)?.lastPathComponent as? DefaultMutableTreeNode ?: return false
-        val path = (node.userObject as? NativeTarget)?.source ?: return false
-        tasks.scope.launch {
-          val file = withContext(Dispatchers.IO) { LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path) }
-          if (file != null) FileEditorManager.getInstance(project).openFile(file, FileEditorOpenRequest.withFocus(true))
-        }
+        val target = node.userObject as? NativeTarget ?: return false
+        activateTarget(project, target)
         return true
       }
     }.installOn(tree)
@@ -127,6 +168,7 @@ internal class CargoPanel(private val project: Project) : NativePanel() {
   }
 
   private fun render(workspaces: List<CargoWorkspace>) {
+    renderer.refreshing = workspaces.filter { it.refreshing }.mapTo(mutableSetOf()) { it.root }
     val previous = (tree.lastSelectedPathComponent as? DefaultMutableTreeNode)?.userObject
     val collapsed = (0 until tree.rowCount).filter { tree.isCollapsed(it) }
       .mapNotNull { (tree.getPathForRow(it)?.lastPathComponent as? DefaultMutableTreeNode)?.userObject }.toSet()

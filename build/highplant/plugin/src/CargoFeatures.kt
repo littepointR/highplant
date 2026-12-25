@@ -123,9 +123,9 @@ internal data class CargoFlags(val noDefaults: Boolean, val names: List<String>)
   }
 }
 
-internal fun Settings.resolveFeatures(root: Path, packages: List<CargoPackage>, flags: CargoFlags): Map<Path, Set<String>> {
+internal fun Settings.resolveFeatures(root: Path, packages: List<CargoPackage>, flags: CargoFlags, target: String): Map<Path, Set<String>> {
   val command = mutableListOf(executable("cargo"), "metadata", "--format-version", "1", "--offline", "--locked")
-  val targets = buildTargets(root).ifEmpty {
+  val targets = if (target.isNotEmpty()) listOf(target) else buildTargets(root).ifEmpty {
     val rustc = capture(root, listOf(executable("rustc"), "-vV"))
     val host = rustc.stdoutLines.firstOrNull { it.startsWith("host: ") } ?: return emptyMap()
     listOf(host.removePrefix("host: ").trim())

@@ -5,12 +5,16 @@
   <fileType name="Rust" implementationClass="io.highplant.rust.RustFileType" fieldName="INSTANCE"
             language="Rust" extensions="rs"/>
   <fileIconProvider implementation="io.highplant.CargoFileIcons"/>
+  <runAnything.executionProvider implementation="io.highplant.CargoCommandProvider" order="first"/>
+  <statusBarWidgetFactory id="Highplant.RustTarget" implementation="io.highplant.RustTargetWidgetFactory"/>
   <lang.parserDefinition language="Rust" implementationClass="io.highplant.rust.RustParserDefinition"/>
   <lang.syntaxHighlighterFactory language="Rust" implementationClass="io.highplant.rust.RustHighlighterFactory"/>
   <lang.commenter language="Rust" implementationClass="io.highplant.rust.RustCommenter"/>
   <lang.braceMatcher language="Rust" implementationClass="io.highplant.rust.RustBraces"/>
   <lang.psiStructureViewFactory language="Rust" implementationClass="io.highplant.rust.RustStructure"/>
   <codeInsight.lineMarkerProvider language="Rust" implementationClass="io.highplant.rust.RustFeatureMarker"/>
+  <runLineMarkerContributor language="Rust" implementationClass="io.highplant.rust.RustRunMarker"/>
+  <runConfigurationProducer implementation="io.highplant.rust.RustRunProducer"/>
   <annotator language="Rust" implementationClass="io.highplant.rust.RustSyntaxColors"/>
   <internalHighlightingLayerSupplier implementation="io.highplant.rust.RustInactiveLayer"/>
   <additionalTextAttributes scheme="Default" file="colorSchemes/RustDefault.xml"/>

@@ -2,6 +2,7 @@
 package io.highplant
 
 import com.fasterxml.jackson.dataformat.toml.TomlMapper
+import com.fasterxml.jackson.databind.JsonNode
 import com.intellij.execution.ExecutionException
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.util.SystemInfo
@@ -15,39 +16,78 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 private object CargoConfig {
-  val mapper by lazy { TomlMapper() }
+  private val mapper by lazy { TomlMapper() }
 
-  fun targets(directory: Path): List<String> {
-    val file = listOf("config", "config.toml").map(directory::resolve).firstOrNull(Files::isRegularFile)
-               ?: return emptyList()
+  fun read(file: Path): JsonNode? {
     return try {
-      val target = Files.newInputStream(file).use { mapper.readTree(it) }.path("build").path("target")
-      when {
-        target.isTextual -> listOf(target.asText())
-        target.isArray -> target.filter { it.isTextual }.map { it.asText() }
-        else -> emptyList()
-      }
+      Files.newInputStream(file).use { mapper.readTree(it) }
     }
     catch (e: IOException) {
-      logger<CargoConfig>().debug("Cannot read the Cargo target from $file", e)
-      emptyList()
+      logger<CargoConfig>().debug("Cannot read $file", e)
+      null
+    }
+  }
+
+  fun files(root: Path): Sequence<JsonNode> {
+    val directories = generateSequence(root) { it.parent }.map { it.resolve(".cargo") }
+    return (directories + sequenceOf(cargoHome())).mapNotNull { dir ->
+      listOf("config", "config.toml").map(dir::resolve).firstOrNull(Files::isRegularFile)?.let(::read)
     }
   }
 }
 
-internal fun buildTargets(root: Path): List<String> {
+private fun configuredTargets(files: Sequence<JsonNode>): List<String> {
   val override = EnvironmentUtil.getValue("CARGO_BUILD_TARGET")?.trim()
   if (!override.isNullOrEmpty()) return listOf(override)
-  val directories = generateSequence(root) { it.parent }.map { it.resolve(".cargo") }
-  for (directory in directories + sequenceOf(cargoHome())) {
-    val targets = CargoConfig.targets(directory)
-    if (targets.isNotEmpty()) return targets
+  for (file in files) {
+    val target = file.path("build").path("target")
+    if (target.isTextual) return listOf(target.asText())
+    if (target.isArray) return target.filter { it.isTextual }.map { it.asText() }
   }
   return emptyList()
 }
 
-internal fun isBareMetalProject(root: Path): Boolean =
-  buildTargets(root).any { it.endsWith("-none") || "-none-" in it }
+internal fun buildTargets(root: Path): List<String> = configuredTargets(CargoConfig.files(root))
+
+internal fun isBareMetal(target: String): Boolean = target.endsWith("-none") || "-none-" in target
+
+internal data class RustPlatforms(
+  val host: String,
+  val installed: List<String>,
+  val supported: List<String>,
+) {
+  companion object {
+    fun detect(root: Path, settings: Settings): RustPlatforms {
+      val compiler = settings.executable("rustc")
+      fun output(vararg args: String) = settings.capture(root, listOf(compiler, *args)).stdoutLines
+      val host = output("-vV").firstOrNull { it.startsWith("host: ") }?.substringAfter(": ").orEmpty()
+      val supported = output("--print", "target-list")
+      val lib = output("--print", "sysroot").firstOrNull()?.let(::absoluteDirectory)?.resolve("lib/rustlib")
+      val installed = lib?.toFile()?.list()?.filter { it in supported && Files.isDirectory(lib.resolve("$it/lib")) }?.sorted().orEmpty()
+      return RustPlatforms(host, installed, supported)
+    }
+  }
+}
+
+internal data class CargoPlatform(
+  val rust: RustPlatforms? = null,
+  val targets: List<String> = emptyList(),
+  val profiles: List<String> = emptyList(),
+  val hasRunner: Boolean = false,
+) {
+  val defaultTarget: String get() = targets.joinToString().ifEmpty { rust?.host.orEmpty() }
+
+  companion object {
+    fun read(root: Path, rust: RustPlatforms?): CargoPlatform {
+      val files = CargoConfig.files(root).toList()
+      val runner = files.any { config -> config.path("target").any { it.has("runner") } } ||
+                   EnvironmentUtil.getEnvironmentMap().keys.any { it.startsWith("CARGO_TARGET_") && it.endsWith("_RUNNER") }
+      val profiles = (files + listOfNotNull(CargoConfig.read(root.resolve("Cargo.toml"))))
+        .flatMap { it.path("profile").fieldNames().asSequence().toList() }.distinct().sorted()
+      return CargoPlatform(rust, configuredTargets(files.asSequence()), profiles, runner)
+    }
+  }
+}
 
 private val serverAddress = Regex("""(?:[a-zA-Z0-9][a-zA-Z0-9.-]*|\[[0-9a-fA-F:]+]):([0-9]{1,5})""")
 

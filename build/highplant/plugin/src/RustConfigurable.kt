@@ -34,6 +34,7 @@ internal class RustConfigurable(private val project: Project) : BoundConfigurabl
     location.addBrowseFolderListener(project, FileChooserDescriptorFactory.createSingleFolderDescriptor())
     val target = JTextField(24)
     val args = JTextField(24)
+    val edition = ComboBox(Settings.editions.toTypedArray()).apply { name = "rustEdition" }
     val compiler = JBLabel()
     val cargo = JBLabel()
     val components = JBLabel()
@@ -57,6 +58,7 @@ internal class RustConfigurable(private val project: Project) : BoundConfigurabl
       select(initial.tools)
       target.text = initial.target
       args.text = initial.args
+      edition.selectedItem = initial.edition
       hints.forEach { (option, field) -> field.isSelected = option.enabled(project) }
     }
 
@@ -74,7 +76,7 @@ internal class RustConfigurable(private val project: Project) : BoundConfigurabl
         val entered = absoluteDirectory(location.text) ?: throw ConfigurationException(Text.msg("settings.absolute"))
         rustBin(entered)?.toString() ?: throw ConfigurationException(Text.msg("rust.sdk.path"))
       }
-      val settings = initial.copy(tools = tools, target = target.text.trim(), args = args.text)
+      val settings = initial.copy(tools = tools, target = target.text.trim(), args = args.text, edition = edition.selectedItem as String)
       val newTools = initial.tools != settings.tools
       val newHints = hints.any { (option, field) -> field.isSelected != option.enabled(project) }
       hints.forEach { (option, field) -> option.save(project, field.isSelected) }
@@ -105,13 +107,14 @@ internal class RustConfigurable(private val project: Project) : BoundConfigurabl
       group(Text.msg("rust.run")) {
         row(Text.msg("settings.bin")) { cell(target).align(AlignX.FILL) }
         row(Text.msg("settings.args")) { cell(args).align(AlignX.FILL) }
+        row(Text.msg("rust.edition")) { cell(edition) }
         row { link(Text.msg("rust.features.configure")) { showCargoFeatures(project) } }
       }
       onApply { update() }
       onReset { resetFields() }
       onIsModified {
         initial.tools != location.text.trim() || initial.target != target.text.trim() || initial.args != args.text ||
-        hints.any { (option, field) -> field.isSelected != option.enabled(project) }
+        initial.edition != edition.selectedItem || hints.any { (option, field) -> field.isSelected != option.enabled(project) }
       }
     }
 

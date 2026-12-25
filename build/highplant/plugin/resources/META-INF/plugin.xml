@@ -12,6 +12,8 @@
   <dependencies>
     <module name="intellij.libraries.jackson.dataformat.toml"/>
     <module name="intellij.libraries.jackson.databind"/>
+    <module name="intellij.platform.testRunner"/>
+    <module name="intellij.platform.smRunner"/>
   </dependencies>
   <resource-bundle>messages.Highplant</resource-bundle>
   <applicationListeners>

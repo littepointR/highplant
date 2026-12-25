@@ -1,6 +1,7 @@
 // Copyright highplant contributors. Licensed under Apache-2.0.
 package io.highplant
 
+import com.intellij.execution.RunManager
 import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
@@ -22,7 +23,6 @@ import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.dsl.builder.Align
 import com.intellij.ui.dsl.builder.AlignX
 import com.intellij.ui.dsl.builder.panel
-import com.intellij.util.execution.ParametersListUtil
 import com.intellij.util.ui.JBUI
 import java.nio.file.Path
 import javax.swing.JComponent
@@ -98,12 +98,9 @@ internal class CargoCommandAction : CargoAction() {
     val paths = ComboBox(projects.map { it.root.toString() }.toTypedArray())
     paths.selectedIndex = projects.indexOfFirst { it.root == root }.coerceAtLeast(0)
     val entry = TextFieldWithHistory()
-    entry.setHistory(listOf("check", "check --workspace", "build", "build --release", "run", "test", "clippy", "fmt", "clean"))
+    val history = RunManager.getInstance(project).allSettings.mapNotNull { (it.configuration as? NativeConfiguration)?.options?.command }
+    entry.setHistory((history + commonCommands).distinct())
     entry.text = "check"
-    fun args(): List<String> {
-      val words = ParametersListUtil.parse(entry.text.trim())
-      return if (words.firstOrNull() == "cargo") words.drop(1) else words
-    }
     val dialog = object : DialogWrapper(project) {
       init {
         title = Text.msg("cargo.command")
@@ -111,20 +108,16 @@ internal class CargoCommandAction : CargoAction() {
         init()
       }
 
-      override fun createCenterPanel() = panel {
-        row(Text.msg("cargo.root")) { cell(paths).align(AlignX.FILL) }
-        row(Text.msg("cargo.command.label")) { cell(entry).align(AlignX.FILL) }
-        row { comment(Text.msg("cargo.command.example")) }
-      }.apply { preferredSize = JBUI.size(530, preferredSize.height) }
+      override fun createCenterPanel() = cargoCommandPanel(Text.msg("cargo.root"), paths, entry).apply {
+        preferredSize = JBUI.size(530, preferredSize.height)
+      }
 
       override fun getPreferredFocusedComponent() = entry.editor.editorComponent as JComponent
-      override fun doValidate() = if (args().isEmpty()) ValidationInfo(Text.msg("cargo.command.invalid"), entry) else null
+      override fun doValidate() = if (cargoCommand(entry.text).isEmpty()) ValidationInfo(Text.msg("cargo.command.invalid"), entry) else null
     }
     if (!dialog.showAndGet()) return
     val selected = projects.getOrNull(paths.selectedIndex) ?: return
-    FileDocumentManager.getInstance().saveAllDocuments()
-    val plan = BuildPlan(selected.root, null, Settings.load(project), Task.BUILD, command = args())
-    startTask(project, plan, Text.msg("cargo.command"))
+    executeCargoCommand(project, selected.root, entry.text)
   }
 }
 

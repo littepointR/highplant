@@ -291,6 +291,8 @@ def kotlin_compiler(cache, *, toml=False):
   source = platform_tree(cache, "idea")
   compiler = source / "plugins/Kotlin/kotlinc/bin/kotlinc"
   jars = sorted((source / "lib").glob("*.jar"))
+  runner = source / "plugins/platform-testRunner-plugin/lib/modules"
+  jars.extend(runner / f"intellij.platform.{module}.jar" for module in ("testRunner", "smRunner"))
   if toml:
     jars.append(source / "plugins/toml/lib/intellij.toml.core.jar")
   classes = os.pathsep.join(str(f) for f in jars)

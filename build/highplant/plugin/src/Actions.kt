@@ -37,7 +37,6 @@ import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.platform.lsp.api.LspClientManager
 import com.intellij.ui.dsl.builder.panel
-import com.intellij.util.execution.ParametersListUtil
 import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.Path
@@ -183,7 +182,7 @@ internal abstract class ToolAction(private val task: Task) : DumbAwareAction() {
 
   override fun update(e: AnActionEvent) {
     val target = if (usesConfiguration(e)) null else e.getData(TARGET_SELECTION)?.value
-    val canExecute = task !in setOf(Task.RUN, Task.DEBUG) || target?.runnable != false
+    val canExecute = task !in setOf(Task.RUN, Task.DEBUG) || target?.runnable != false || (rust && target.testable)
     e.presentation.isEnabled = e.project?.basePath != null && canExecute
   }
 
@@ -212,13 +211,26 @@ internal abstract class ToolAction(private val task: Task) : DumbAwareAction() {
       val directory = if (rust) cargoRoot ?: project.service<CargoProject>().executionRoot(active)
                                 ?: return message(project, Text.msg("cargo.unlinked"))
                       else Path.of(root)
-      BuildPlan(directory, active, Settings.load(project), task, target)
+      val settings = Settings.load(project)
+      if (rust && target != null && task.usesCargoTarget) {
+        try {
+          project.service<CargoProject>().targetPlan(directory, settings, task, target)
+        }
+        catch (ex: ExecutionException) {
+          return message(project, ex.message ?: Text.msg("cargo.unlinked"))
+        }
+      }
+      else {
+        val defaults = if (rust && task == Task.TEST) settings.copy(args = "") else settings
+        BuildPlan(directory, active, defaults, task, target)
+      }
     }
     startTask(project, plan, e.presentation.text ?: Text.msg("workspace.tool"))
   }
 }
 
 internal fun startTask(project: Project, plan: BuildPlan, label: String) {
+  if (plan.tests && (plan.task == Task.TEST || plan.task == Task.RUN)) return runCargoTests(project, plan, label)
   val result = prepareTask(project, plan, label)
   val console = requireNotNull(result.executionConsole)
   val handler = requireNotNull(result.processHandler)
@@ -234,9 +246,17 @@ internal class NativeTasks(val scope: CoroutineScope) {
   val targets = MutableStateFlow(TargetList(message = Text.msg("targets.load")))
 }
 
-internal fun prepareTask(project: Project, plan: BuildPlan, label: String): DefaultExecutionResult {
+internal fun prepareTask(
+  project: Project,
+  plan: BuildPlan,
+  label: String,
+  configuration: NativeConfiguration? = null,
+): DefaultExecutionResult {
   val scope = project.service<NativeTasks>().scope
   val handler = BuildHandler(plan) { runTask(scope, project, plan, label, it) }
+  if (plan.tests && plan.task == Task.RUN && configuration != null) {
+    return cargoTestResult(plan, handler, configuration)
+  }
   val console = TextConsoleBuilderFactory.getInstance().createBuilder(project).apply {
     addFilter(RegexpFilter(project, "\$FILE_PATH\$:\$LINE\$:\$COLUMN\$"))
   }.console
@@ -281,7 +301,7 @@ private fun runTask(scope: CoroutineScope, project: Project, plan: BuildPlan, la
         }
         if (dialog.showAndGet()) programs.getOrNull(target.selectedIndex) else null
       } ?: return@launch
-      val args = ParametersListUtil.parse(plan.settings.args)
+      val args = plan.arguments
       if (handler.cancelled) return@launch
       if (plan.task == Task.DEBUG) {
         if (plan.cargo) plan.cargoRun.checkDebugProgram(program.executable)
@@ -338,6 +358,10 @@ private class BuildHandler(private val plan: BuildPlan, private val start: (Buil
 
   fun build(): Int {
     if (plan.cargo) notifyTextAvailable(Text.msg("cargo.working.directory", plan.root) + "\n", ProcessOutputTypes.SYSTEM)
+    val features = plan.cargoRun.addedFeatures
+    if (features.isNotEmpty()) {
+      notifyTextAvailable(Text.msg("cargo.required.added", features.joinToString()) + "\n", ProcessOutputTypes.SYSTEM)
+    }
     for (command in plan.commands()) {
       val code = execute(command)
       if (code != 0) return code

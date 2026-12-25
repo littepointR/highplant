@@ -118,7 +118,7 @@ internal class NativeServer(project: Project, val root: Path, vararg directories
   override fun createCommandLine(): GeneralCommandLine {
     val paths = Settings.load(project)
     val command = if (rust) {
-      bareMetal = isBareMetalProject(root)
+      bareMetal = buildTargets(root).any(::isBareMetal)
       GeneralCommandLine(tool("rust-analyzer"))
     }
     else {

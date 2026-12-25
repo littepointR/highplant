@@ -2,31 +2,31 @@ name: highplant Rust update
 
 on:
   push:
-    branches: [release/highplant-0.1.2]
+    branches: [release/highplant-0.1.3]
     paths:
       - build/highplant/**
       - .github/workflows/highplant-rust.yml
-      - releases/v0.1.2/notes.md
+      - releases/v0.1.3/notes.md
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: highplant-release-0.1.2
+  group: highplant-release-0.1.3
   cancel-in-progress: false
 
 env:
   GH_REPO: ${{ github.repository }}
-  TAG: v0.1.2
-  VERSION: 0.1.2
+  TAG: v0.1.3
+  VERSION: 0.1.3
   SOURCES: JetBrainsRuntime-25.0.5.1b635.117-sources.tar.gz
   SOURCE_SHA256: 81a3cc960fa134f3abc488280a769473a2f49186bcafa597a9f5aaefd4e69a89
 
 jobs:
   build:
     name: Build Rust for Linux and Windows
-    if: github.repository == 'littepointR/highplant' && github.ref == 'refs/heads/release/highplant-0.1.2'
+    if: github.repository == 'littepointR/highplant' && github.ref == 'refs/heads/release/highplant-0.1.3'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -40,7 +40,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             build/highplant
-            releases/v0.1.2
+            releases/v0.1.3
       - name: Prepare a draft for this commit
         env:
           GH_TOKEN: ${{ github.token }}

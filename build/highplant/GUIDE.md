@@ -1,4 +1,4 @@
-# highplant 0.1.2
+# highplant 0.1.3
 
 Keep all the files in the extracted directory together. Use the executable in `bin` on Linux or Windows.
 Open the application bundle on macOS. Each edition has its own settings. The IDE includes its Java runtime.
@@ -24,6 +24,8 @@ The **Cargo** menu has commands to build, run, debug, test and clean the project
 **Check Code** runs Clippy. **Format Code** runs `cargo fmt --all`.
 For a project with several binaries, select the package and target in **Run → Edit Configurations**.
 For one standalone source file, open its directory and select the file before you build it.
+Under **Settings → Languages & Frameworks → Rust**, set **Standalone file edition** to 2015, 2018, 2021 or 2024.
+The compiler and formatter use this edition for standalone files. Cargo uses the edition in each package manifest.
 
 ### Rust tools and inlay hints
 
@@ -45,7 +47,10 @@ Use **View → Tool Windows → Structure** to see declarations. At a struct ini
 ### Use the Cargo window
 
 Expand the project and its **targets** group. Each target has an icon for its kind.
-Double-click a target to open its source file. Right-click it to build, run, debug or test it.
+Double-click a target or press **Enter** to run a binary or example. For a library, test or benchmark target, this starts Cargo tests.
+Check the runner before you continue. A runner can program a device.
+To open the source, right-click the target and select **Open Target Source**. You can also use the **Edit Source** shortcut.
+The context menu also has commands to build, run, debug or test the target.
 The toolbar has these commands, from left to right.
 
 | Command | Effect |
@@ -65,6 +70,9 @@ Select **Cargo → Attach Cargo Project**. The IDE lists the workspace members a
 The IDE analyzes each attached project separately. Each project uses its own features. Cargo selects the build directory.
 When two targets have the same name, hover over each target to see its kind and source path.
 Select a project or one of its targets and click **−** to detach it. The IDE keeps the files.
+When you save a manifest, the tree shows the refresh status for that project.
+If the import fails, the tree keeps the last targets. Point to the project name for the error.
+Correct the manifest and save it before you use those targets again.
 
 ### Save a Cargo configuration
 
@@ -72,14 +80,39 @@ Select a project or one of its targets and click **−** to detach it. The IDE k
 2. Select **Cargo manifest**. A relative path starts in the IDE project directory.
 3. Select **Package and target**. Each entry shows the package, the target kind and the name.
    To follow the project settings, select **Project default**. Select a specific binary or example to keep that target.
-4. Enter any **Build features**, such as `no-battery,logging`. Select **Disable default features** if necessary.
-5. Optionally set a target triple and program arguments. Save the configuration and select it on the main toolbar.
+4. Select a **Profile** or enter a custom name. Leave it empty to let Cargo select the profile.
+5. For a cross build, use **Choose** or type a **Target triple**. Install the target in your toolchain first.
+6. Enter **Build features**, such as `no-battery,logging`. Select **Disable default features** if necessary.
+7. Enter build options such as `--offline --jobs 2` in **Cargo arguments**. Put program arguments in **Program or test arguments**.
+8. Save the configuration and select it on the main toolbar. The profile menu beside the hammer also shows the build architecture.
 
 The hammer, Run and Debug use this configuration when you switch editor tabs.
 If you detach its manifest or remove the target, reattach the project or select a new target.
 For a configuration from 0.1.1, check the manifest and target. That version saved only the binary name and arguments.
-The target context menu in Cargo runs a separate task for the selected item with Cargo defaults.
-Use **Run Cargo Command** for other commands. For example, enter `run -p firmware --features board-usb`.
+The target context menu uses the selected item and Cargo defaults.
+
+If a target needs features, look for **requires** beside its name in the tree.
+For example, a target with `required-features = ["board"]` needs the `board` feature.
+By default, the IDE adds any missing features to that command. It keeps your explicit choices and leaves the manifest and editor settings unchanged.
+Clear **Add required features for this launch** to stop before launch when a feature is missing.
+
+![The lamp-test target needs the board feature. The configuration also selects usb.](https://raw.githubusercontent.com/littepointR/highplant/v0.1.3/releases/v0.1.3/run-config.png)
+
+For other options, select **Run Cargo Command** and enter a command such as `run -p firmware --features board-usb`.
+You can also press **Ctrl** twice to open **Run Anything** and type `cargo check --offline --lib`.
+Save the temporary configuration from the run menu to use it again. Cargo receives the command as entered.
+Choose a target configuration for LLDB or the test tree.
+
+### Run and debug tests
+
+Click the gutter icon beside `main` or a `#[test]` function. Select **Run** or **Debug**.
+For a saved configuration, select **Run tests** and enter exact test names separated by commas, such as `board::reads, board::writes`.
+Leave the field empty to run all tests for the target. To run ignored tests, enter `--ignored` in **Program or test arguments**.
+
+The test tree reads the standard text output from the Rust test harness.
+Double-click a failed test to open the panic location when the harness supplies a path and line number.
+Select **Rerun Failed Rust Tests** to repeat failures that the IDE can match to a target.
+Custom harnesses and output formats can require the console instead.
 
 ### Preview Cargo features
 
@@ -106,10 +139,18 @@ Change the **Inactive code** color under **Settings → Editor → Color Scheme 
 Move the pointer over an inactive branch to see why rust-analyzer disabled it.
 The IDE saves the selection for the project and keeps `Cargo.toml` unchanged.
 These checkboxes affect only editor analysis, navigation, hints and highlighting.
-Build, Run, Debug, tests and Clippy use the Cargo defaults unless you specify features in the configuration or command.
+Build, Run, Debug, tests and Clippy use Cargo defaults, required features and the options you specify.
 For example, `run -p firmware` and `run --package=firmware` use the same defaults.
 Wait for rust-analyzer to reload the project after a change. The checkboxes update before the type hints.
-Target and operating system conditions still depend on the configured Rust target.
+
+### Select a target for analysis
+
+Click **Rust** in the status bar or use **Cargo → Switch Rust Analysis Target**.
+On a platform condition such as `#[cfg(target_arch = "arm")]`, you can also click the gear in the gutter.
+Select the host or a target triple. The IDE saves the choice separately for each attached project.
+Select **Follow Cargo** to restore the project default.
+Point to the status bar to compare the editor target with the target of the selected build configuration.
+This selector changes editor analysis only. To run host tests in a firmware project, also select the host in the test configuration.
 
 ### Build for a microcontroller
 

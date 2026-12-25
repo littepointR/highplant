@@ -20,7 +20,7 @@ from brand import EDITIONS, icon, image_bytes, raster, splash
 
 BASE = Path(__file__).resolve().parent
 DEPS = json.loads((BASE / "downloads.json").read_text())
-VERSION = "0.1.2"
+VERSION = "0.1.3"
 REPO = "https://github.com/littepointR/highplant"
 NATIVE = {"rust", "cpp"}
 PLATFORMS = {

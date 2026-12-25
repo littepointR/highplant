@@ -11,10 +11,12 @@ import com.intellij.execution.process.ProcessEvent
 import com.intellij.execution.process.ProcessListener
 import com.intellij.execution.runners.ExecutionEnvironmentBuilder
 import com.intellij.execution.ui.RunContentManager
+import com.intellij.ide.actions.runAnything.activity.RunAnythingProvider
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionUiKind
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
+import com.intellij.openapi.actionSystem.DataContext
 import com.intellij.openapi.actionSystem.impl.SimpleDataContext
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
@@ -46,6 +48,15 @@ internal fun components(node: Component): Sequence<Component> = sequence {
   if (node is Container) for (child in node.components) yieldAll(components(child))
 }
 
+internal data class LaunchFields(
+  val profile: String = "",
+  val cargo: String = "",
+  val args: String = "",
+  val addRequired: Boolean = true,
+  val tests: Boolean = false,
+  val testName: String = "",
+)
+
 internal class CargoChecks(private val project: Project, private val log: (String) -> Unit) {
   private val manager = RunManager.getInstance(project)
 
@@ -57,6 +68,7 @@ internal class CargoChecks(private val project: Project, private val log: (Strin
     noDefaults: Boolean = false,
     triple: String = "",
     remote: String = "",
+    launch: LaunchFields = LaunchFields(),
   ): RunnerAndConfigurationSettings = withContext(Dispatchers.EDT) {
     val factory = manager.allSettings.first { it.type.id == "HighplantNative" }.factory
     val config = manager.createConfiguration(name, factory).configuration
@@ -71,11 +83,30 @@ internal class CargoChecks(private val project: Project, private val log: (Strin
       val flags = fields["features"] as JTextField
       val defaults = fields["noDefaultFeatures"] as JCheckBox
       val platform = fields["targetTriple"] as JTextField
+      val profile = fields["profile"] as JComboBox<*>
+      val extra = fields["cargoArguments"] as JTextField
+      val program = fields["arguments"] as JTextField
+      val required = fields["addRequiredFeatures"] as JCheckBox
+      val tests = fields["tests"] as JCheckBox
+      val testName = fields["testName"] as JTextField
       paths.selectedItem = manifest
       choices.selectedIndex = (0 until choices.itemCount).single { choices.getItemAt(it).toString() == target }
       flags.text = features
       defaults.isSelected = noDefaults
       platform.text = triple
+      profile.selectedItem = launch.profile
+      extra.text = "--bin different"
+      program.text = launch.args
+      required.isSelected = launch.addRequired
+      if (tests.isEnabled) tests.isSelected = launch.tests
+      testName.text = launch.testName
+      try {
+        editor.applyTo(config)
+        error("Accepted an extra target selector")
+      }
+      catch (_: ConfigurationException) {
+        extra.text = launch.cargo
+      }
       address.text = "host:3333\ncontinue"
       try {
         editor.applyTo(config)
@@ -95,9 +126,18 @@ internal class CargoChecks(private val project: Project, private val log: (Strin
       platform.text = ""
       defaults.isSelected = false
       address.text = ""
+      profile.selectedItem = ""
+      extra.text = ""
+      program.text = ""
+      tests.isSelected = false
+      testName.text = ""
+      required.isSelected = false
       editor.resetFrom(saved.configuration)
       check(paths.selectedItem == manifest && choices.selectedItem.toString() == target)
       check(flags.text == features && defaults.isSelected == noDefaults && platform.text == triple && address.text == remote)
+      check(profile.selectedItem == launch.profile && extra.text == launch.cargo && program.text == launch.args)
+      check(required.isSelected == launch.addRequired && tests.isSelected == launch.tests && testName.text == launch.testName)
+      if ("lamp-test" in target) check(required.isVisible && "board" in required.text)
       manager.addConfiguration(saved)
       log("Restored $name from XML with $manifest and $target")
       saved
@@ -107,7 +147,11 @@ internal class CargoChecks(private val project: Project, private val log: (Strin
     }
   }
 
-  suspend fun execute(saved: RunnerAndConfigurationSettings, debug: Boolean = false): String {
+  suspend fun execute(
+    saved: RunnerAndConfigurationSettings,
+    debug: Boolean = false,
+    expected: Int = 0,
+  ): String {
     val text = StringBuffer()
     val result = withContext(Dispatchers.EDT) {
       val executor = if (debug) DefaultDebugExecutor.getDebugExecutorInstance() else DefaultRunExecutor.getRunExecutorInstance()
@@ -126,10 +170,8 @@ internal class CargoChecks(private val project: Project, private val log: (Strin
     try {
       check(withContext(Dispatchers.IO) { process.waitFor(75_000) })
       log("Executed ${saved.name}, exit ${process.exitCode}\n$text")
-      if (debug) {
-        check(process.exitCode == 1 && "GDB server" in text && XDebuggerManager.getInstance(project).currentSession == null)
-      }
-      else check(process.exitCode == 0)
+      check(process.exitCode == expected) { "Expected exit $expected. Got ${process.exitCode}." }
+      if (debug && expected == 1) check("GDB server" in text && XDebuggerManager.getInstance(project).currentSession == null)
       return text.toString()
     }
     finally {
@@ -143,9 +185,41 @@ internal class CargoChecks(private val project: Project, private val log: (Strin
   suspend fun command(source: VirtualFile, arguments: String) {
     val content = RunContentManager.getInstance(project)
     val existing = withContext(Dispatchers.EDT) { content.allDescriptors.mapNotNull { it.processHandler } }
+    val data = SimpleDataContext.builder().add(CommonDataKeys.PROJECT, project).add(CommonDataKeys.VIRTUAL_FILE, source).build()
+    val quick = arguments.startsWith("cargo ")
+    if (quick) {
+      withContext(Dispatchers.EDT) {
+        val provider = requireNotNull(RunAnythingProvider.findMatchedProvider(data, arguments))
+        @Suppress("UNCHECKED_CAST")
+        (provider as RunAnythingProvider<String>).execute(data, arguments)
+      }
+    }
+    else runDialog(data, arguments)
+    withTimeout(45_000) {
+      while (!withContext(Dispatchers.EDT) {
+        val process = content.allDescriptors.mapNotNull { it.processHandler }.firstOrNull { it !in existing }
+                      ?: return@withContext false
+        if (!process.isProcessTerminated) return@withContext false
+        check(process.exitCode == 0) { arguments }
+        true
+      }) delay(100)
+    }
+    if (quick) {
+      val saved = withContext(Dispatchers.EDT) {
+        val selected = requireNotNull(manager.selectedConfiguration)
+        check(selected.name == arguments && selected.isTemporary)
+        manager.makeStable(selected)
+        selected
+      }
+      check(arguments.removePrefix("cargo ") in execute(saved))
+      log("Saved and reran the Cargo command from Run Anything")
+    }
+    log("Ran Cargo command $arguments")
+  }
+
+  private suspend fun runDialog(data: DataContext, arguments: String) {
     ApplicationManager.getApplication().invokeLater {
       val action = requireNotNull(ActionManager.getInstance().getAction("Highplant.CargoCommand"))
-      val data = SimpleDataContext.builder().add(CommonDataKeys.PROJECT, project).add(CommonDataKeys.VIRTUAL_FILE, source).build()
       action.actionPerformed(AnActionEvent.createEvent(action, data, null, "HighplantTest", ActionUiKind.NONE, null))
     }
     withTimeout(20_000) {
@@ -157,16 +231,6 @@ internal class CargoChecks(private val project: Project, private val log: (Strin
         true
       }) delay(100)
     }
-    withTimeout(45_000) {
-      while (!withContext(Dispatchers.EDT) {
-        val process = content.allDescriptors.mapNotNull { it.processHandler }.firstOrNull { it !in existing }
-                      ?: return@withContext false
-        if (!process.isProcessTerminated) return@withContext false
-        check(process.exitCode == 0) { arguments }
-        true
-      }) delay(100)
-    }
-    log("Ran Cargo command $arguments")
   }
 
   suspend fun checkRejected(saved: RunnerAndConfigurationSettings, message: String) {

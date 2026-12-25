@@ -22,7 +22,7 @@ SAMPLES = {
 }
 
 
-NATIVE_PROBE_SOURCES = ("Probe.kt", "RustChecks.kt", "CargoChecks.kt")
+NATIVE_PROBE_SOURCES = ("Probe.kt", "RustChecks.kt", "CargoChecks.kt", "LaunchChecks.kt")
 
 
 def compile_probe(cache, plugin, probe):
@@ -193,8 +193,13 @@ def run_probe(home, edition, language, probe, work, compiler_env=None):
   plugin = work / "plugins/probe/lib/probe.jar"
   plugin.parent.mkdir(parents=True)
   listener = ""
+  modules = ""
   if edition in NATIVE:
     dependency, activity = f"io.highplant.{edition}", "Probe"
+    modules = """<dependencies>
+        <module name="intellij.platform.testRunner"/>
+        <module name="intellij.platform.smRunner"/>
+      </dependencies>"""
     listener = """<applicationListeners>
         <listener class="io.highplant.tests.CloseProbe" topic="com.intellij.openapi.project.ProjectCloseListener"/>
       </applicationListeners>"""
@@ -215,6 +220,7 @@ def run_probe(home, edition, language, probe, work, compiler_env=None):
       <vendor>highplant</vendor>
       <depends>{dependency}</depends>
       <depends>com.intellij.modules.platform</depends>
+      {modules}
       {listener}
       <extensions defaultExtensionNs="com.intellij">
         <postStartupActivity implementation="io.highplant.tests.{activity}"/>

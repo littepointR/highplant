@@ -41,10 +41,14 @@ import com.intellij.openapi.options.colors.ColorSettingsPage
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.ui.TextFieldWithBrowseButton
+import com.intellij.openapi.ui.popup.ListPopup
+import com.intellij.openapi.ui.popup.ListPopupStep
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.wm.ToolWindowManager
+import com.intellij.openapi.wm.StatusBarWidget
+import com.intellij.openapi.wm.WindowManager
 import com.intellij.platform.lsp.api.LspClientManager
 import com.intellij.platform.lsp.api.LspServerNotificationsHandler
 import com.intellij.platform.lsp.api.LspServerState
@@ -66,6 +70,7 @@ import java.util.concurrent.CompletableFuture
 import javax.swing.JCheckBox
 import javax.swing.JComboBox
 import javax.swing.JDialog
+import javax.swing.JTree
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -442,6 +447,89 @@ internal class RustChecks(private val project: Project, private val file: Virtua
       invoke("Build", main?.let { select("controller", 3, "bin", it) })
     }
     checkForwardedFeature(base.resolve("forwarded"), if (arm) 5 else 4, select)
+    checkLaunch(base.resolve("gated"), if (arm) 7 else 6, select, invoke)
+  }
+
+  private suspend fun checkLaunch(
+    root: Path,
+    count: Int,
+    select: suspend (String, Int, String?, Path?) -> Component,
+    invoke: suspend (String, Component?) -> Unit,
+  ) {
+    val manifest = root.resolve("Cargo.toml")
+    val source = root.resolve("src/bin/lamp-test.rs")
+    val integration = root.resolve("tests/smoke.rs")
+    Files.createDirectories(source.parent)
+    Files.createDirectories(integration.parent)
+    val contents = """
+      [package]
+      name = "controller"
+      version = "0.1.0"
+      edition = "2021"
+      [features]
+      default = ["battery"]
+      battery = []
+      board = []
+      full = ["board"]
+      usb = []
+      [[bin]]
+      name = "lamp-test"
+      path = "src/bin/lamp-test.rs"
+      required-features = ["board"]
+      [profile.fast]
+      inherits = "dev"
+    """.trimIndent()
+    Files.writeString(manifest, contents)
+    Files.writeString(source, """
+      fn main() {
+          let arg = std::env::args().nth(1).unwrap_or_default();
+          let out = format!("{} {} {}", cfg!(feature = "battery"), cfg!(feature = "usb"), arg);
+          std::fs::write("result.txt", out).unwrap();
+      }
+    """.trimIndent())
+    Files.writeString(integration, """
+      mod board {
+          #[test]
+          fn reads() {
+              let value = std::hint::black_box(2);
+              assert_eq!(value + 2, 4);
+          }
+          #[test]
+          fn reads_again() { panic!("extra test"); }
+          #[test]
+          #[ignore]
+          fn skipped() {}
+      }
+    """.trimIndent())
+    val main = attach(manifest, source)
+    val tree = select("lamp-test", count, "bin", source)
+    invoke("Run", tree)
+    val result = root.resolve("result.txt")
+    check(Files.readString(result) == "true false ")
+    val checks = LaunchChecks(project, cargo, log)
+    Files.writeString(result, "waiting")
+    checks.tree(tree as JTree, main, result)
+    val path = "gated/Cargo.toml"
+    val target = "controller · bin · lamp-test"
+    val launch = LaunchFields("fast", "--offline --jobs 1", "\"two words\"")
+    val config = cargo.save("Lamp", path, target, "usb", noDefaults = true, launch = launch)
+    val output = cargo.execute(config)
+    check("--features=usb,board" in output && "--profile=fast" in output && "--offline --jobs 1" in output)
+    check(Files.readString(result) == "false true two words")
+    val strict = LaunchFields("release", addRequired = false)
+    cargo.checkRejected(cargo.save("Missing features", path, target, launch = strict), "requires board")
+    val release = cargo.execute(cargo.save("Full", path, target, "full", launch = strict))
+    check("--release" in release && "--features=full" in release && "--features=full,board" !in release)
+    val all = cargo.execute(cargo.save("All", path, target, launch = LaunchFields(cargo = "--all-features", addRequired = false)))
+    check("--all-features" in all && "--features=" !in all)
+    val test = cargo.save("Reads", path, "controller · test · smoke", launch = LaunchFields(tests = true, testName = "board::reads"))
+    val results = cargo.execute(test)
+    check("board::reads ... ok" in results && "2 filtered out" in results)
+    val tests = select("smoke", count, "test", integration) as JTree
+    checks.tests(main, integration, tests)
+    checks.reload(tree, manifest, config)
+    check(Files.readString(manifest) == contents)
+    log("Ran the gated binary, custom profile and one exact integration test. Cargo.toml stayed unchanged.")
   }
 
   private suspend fun checkForwardedFeature(
@@ -537,6 +625,10 @@ internal class RustChecks(private val project: Project, private val file: Virtua
       #![no_main]
       #[cfg(not(target_arch = "arm"))]
       compile_error!("Expected ARM");
+      #[cfg(target_arch = "arm")]
+      pub const ARM_ONLY: usize = 1;
+      #[cfg(not(target_arch = "arm"))]
+      pub const HOST_ONLY: usize = 2;
       #[cfg(all(target_arch = "arm", feature = "usb"))]
       fn mode() -> &'static str { "USB_MODE" }
       #[cfg(all(target_arch = "arm", not(feature = "usb")))]
@@ -570,9 +662,13 @@ internal class RustChecks(private val project: Project, private val file: Virtua
       log("Built ARM firmware with BAT_MODE and no editor errors while the editor had usb=$usb")
       if (!usb) waitForFeature("usb", false, true, inactive)
     }
+    switchArchitecture(host = true)
+    build(main)
+    check(Files.readAllBytes(root.resolve("target/thumbv6m-none-eabi/debug/controller"))[18].toInt() == 40)
+    switchArchitecture(host = false)
     manager.openFile(file, FileEditorOpenRequest.withFocus(true))
     val config = cargo.save("ARM", "firmware/Cargo.toml", "controller · bin · controller", "usb")
-    cargo.execute(config, debug = true)
+    cargo.execute(config, debug = true, expected = 1)
     val runs = RunManager.getInstance(project)
     val previous = runs.selectedConfiguration
     withContext(Dispatchers.EDT) { runs.selectedConfiguration = config }
@@ -586,6 +682,42 @@ internal class RustChecks(private val project: Project, private val file: Virtua
     finally {
       withContext(Dispatchers.EDT) { runs.selectedConfiguration = previous }
     }
+  }
+
+  private suspend fun switchArchitecture(host: Boolean) {
+    fun widget(): StatusBarWidget.MultipleTextValuesPresentation {
+      val bar = requireNotNull(WindowManager.getInstance().getStatusBar(project))
+      return requireNotNull(bar.getWidget("Highplant.RustTarget")).getPresentation() as StatusBarWidget.MultipleTextValuesPresentation
+    }
+    val target = withContext(Dispatchers.EDT) {
+      val present = widget()
+      val popup = present.getPopup() as ListPopup
+      try {
+        @Suppress("UNCHECKED_CAST")
+        val step = popup.listStep as ListPopupStep<String>
+        check("controller" in step.title.orEmpty())
+        val target = if (host) step.values.single { "(host)" in step.getTextFor(it) } else ""
+        step.onChosen(target, true)
+        requireNotNull(step.finalRunnable).run()
+        target.ifBlank { "thumbv6m-none-eabi" }
+      }
+      finally {
+        popup.cancel()
+      }
+    }
+    withTimeout(75_000) {
+      while (!withContext(Dispatchers.EDT) {
+        if (target !in widget().getSelectedValue().orEmpty()) return@withContext false
+        val editor = FileEditorManager.getInstance(project).selectedTextEditor ?: return@withContext false
+        val doc = editor.document
+        val marks = DocumentMarkupModel.forDocument(doc, project, true).allHighlighters
+        val platform = marks.any { it.gutterIconRenderer?.tooltipText == "Switch Rust Analysis Target" }
+        val inactive = marks.filter { it.textAttributesKey?.externalName == "HIGHPLANT_RUST_INACTIVE" }
+        fun dimmed(name: String) = inactive.any { doc.text.indexOf(name) in it.startOffset until it.endOffset }
+        platform && dimmed("ARM_ONLY") == host && dimmed("HOST_ONLY") != host
+      }) delay(250)
+    }
+    log("Switched editor to $target. Target conditions followed the status bar.")
   }
 
   suspend fun checkMacros() {
@@ -631,6 +763,9 @@ internal class RustChecks(private val project: Project, private val file: Virtua
         val controls = components(panel).toList()
         val options = controls.filterIsInstance<JCheckBox>()
         val parameter = options.single { it.text == "Parameter names" }
+        val edition = controls.single { it.name == "rustEdition" } as JComboBox<*>
+        check(edition.selectedItem == "2021")
+        edition.selectedItem = "2024"
         check(parameter.isSelected)
         parameter.isSelected = false
         val selector = controls.filterIsInstance<JComboBox<*>>().first()
@@ -649,6 +784,7 @@ internal class RustChecks(private val project: Project, private val file: Virtua
         config.apply()
         config.reset()
         val prefs = PropertiesComponent.getInstance(project)
+        check(edition.selectedItem == "2024" && prefs.getValue("highplant.rust.edition") == "2024")
         check(Path.of(prefs.getValue("highplant.tools")!!) == Path.of(home).resolve("bin"))
         check(!parameter.isSelected && options.count { it.isSelected } == 3)
         log("Saved the Rust toolchain and independent inlay hint options")

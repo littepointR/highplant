@@ -390,15 +390,18 @@ internal class RustChecks(private val project: Project, private val file: Virtua
           std::fs::write("selected.txt", source.to_string()).unwrap();
       }
     """.trimIndent())
+    val clients = LspClientManager.getInstance(project)
+    val original = clients.getClients(NativeLanguage::class.java).single { it.descriptor.isSupportedFile(file) }
     val source = attach(manifest, main)
     invoke("Build", select("hello", 4, "lib", library))
     val manager = FileEditorManager.getInstance(project)
     manager.openFile(source, FileEditorOpenRequest.withFocus(true))
     waitForFeature("external", false, true, "UART")
     waitForFeature("external", true, false, "123")
-    val servers = LspClientManager.getInstance(project).getClients(NativeLanguage::class.java)
-      .filter { it.state == LspServerState.Running }
+    val servers = clients.getClients(NativeLanguage::class.java).filter { it.state == LspServerState.Running }
     check(servers.size == 2)
+    check(servers.any { it === original })
+    log("Kept the first analysis server when attaching a second project")
     for (client in servers) check(client.descriptor.isSupportedFile(file) != client.descriptor.isSupportedFile(source))
     invoke("Run", select("hello", 4, "bin", main))
     check(Files.readString(root.resolve("selected.txt")) == "123")

@@ -11,6 +11,7 @@ import com.intellij.openapi.application.writeAction
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
+import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ModuleRootEvent
 import com.intellij.openapi.roots.ModuleRootListener
@@ -125,18 +126,21 @@ internal class CargoProject(private val project: Project, private val scope: Cor
   fun attach(directory: Path): Boolean {
     if (!TrustedProjects.isProjectTrusted(project) || directory in roots ||
         selected.value.packages.any { it.directory == directory }) return false
+    val reassignFiles = roots.isEmpty() || FileEditorManager.getInstance(project).openFiles.any {
+      it.isInLocalFileSystem && language(it) != null && it.toNioPath().startsWith(directory)
+    }
     if (directory == base) baseDetached = false
-    changeRoots(roots + listOf(directory))
+    changeRoots(roots + listOf(directory), restartAnalysis = reassignFiles)
     return true
   }
 
   fun detach(directory: Path) {
     if (directory !in roots || !TrustedProjects.isProjectTrusted(project)) return
     if (directory == base) baseDetached = true
-    changeRoots(roots.filter { it != directory })
+    changeRoots(roots.filter { it != directory }, restartAnalysis = true)
   }
 
-  private fun changeRoots(updated: List<Path>) {
+  private fun changeRoots(updated: List<Path>, restartAnalysis: Boolean) {
     roots = updated
     prefs.setValue(DETACHED_KEY, baseDetached, false)
     PropertiesComponent.getInstance().setList(manifestsKey, updated.filter { it != base }.map(Path::toString))
@@ -144,9 +148,11 @@ internal class CargoProject(private val project: Project, private val scope: Cor
     refreshTargets(false, updated.filter { workspace(it)?.packages.isNullOrEmpty() }.toSet())
     if (updated.isNotEmpty()) ensureRunConfiguration(project)
     for (root in resolveJobs.keys - updated.toSet()) resolveJobs.remove(root)?.cancel()
-    analysisJobs.values.forEach { it.cancel() }
-    analysisJobs.clear()
-    restart(project)
+    if (restartAnalysis) {
+      analysisJobs.values.forEach { it.cancel() }
+      analysisJobs.clear()
+      restart(project)
+    }
     ToolWindowManager.getInstance(project).getToolWindow("Cargo")?.show()
   }
 

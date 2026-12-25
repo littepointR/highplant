@@ -17,7 +17,6 @@ import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
 import com.intellij.openapi.actionSystem.DataKey
 import com.intellij.openapi.actionSystem.ex.ActionUtil
-import com.intellij.openapi.actionSystem.impl.ActionButton
 import com.intellij.openapi.actionSystem.impl.SimpleDataContext
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
@@ -262,14 +261,11 @@ class Probe : ProjectActivity {
         log("Run configuration " + it.name)
       }
     } else null
-    suspend fun invoke(id: String, selected: Component? = null, button: ActionButton? = null) {
+    suspend fun invoke(id: String, selected: Component? = null, click: (suspend () -> Unit)? = null) {
       val existing = withContext(Dispatchers.EDT) {
         val manager = RunContentManager.getInstance(project)
         val existing = manager.allDescriptors.mapNotNull { it.processHandler }
-        if (button != null) {
-          check(button.isEnabled && button.isShowing)
-          button.click()
-        }
+        if (click != null) click()
         else if (selected == null && toolbar != null && (id == "Run" || id == "Debug")) {
           val executor = if (id == "Run") DefaultRunExecutor.getRunExecutorInstance() else DefaultDebugExecutor.getDebugExecutorInstance()
           ProgramRunnerUtil.executeConfiguration(toolbar, executor)
@@ -352,10 +348,10 @@ class Probe : ProjectActivity {
     }
     val rustChecks = if (rust) RustChecks(project, file, ::log) else null
     if (rustChecks != null) {
-      val build = rustChecks.checkProject()
+      rustChecks.checkProject()
       selectTarget("hello", 1)
       log("Loaded the Cargo target without Reload")
-      invoke("Build", button = build)
+      invoke("Build", click = rustChecks::clickBuild)
     }
     else invoke("Reload")
     invoke("Build", selectTarget("hello", 1))

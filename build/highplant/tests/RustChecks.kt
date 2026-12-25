@@ -84,7 +84,7 @@ import org.jdom.Element
 internal class RustChecks(private val project: Project, private val file: VirtualFile, private val log: (String) -> Unit) {
   private val cargo = CargoChecks(project, log)
 
-  suspend fun checkProject(): ActionButton {
+  suspend fun checkProject() {
     val board = requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(file.toNioPath().parent.resolve("board/mod.rs")))
     val toml = requireNotNull(file.parent.parent.findChild("Cargo.toml"))
     readAction {
@@ -128,22 +128,22 @@ internal class RustChecks(private val project: Project, private val file: Virtua
                           "Highplant.Check", "Highplant.Format", "ExpandAll", "CollapseAll", "Highplant.Options")) { ids }
       log("Cargo toolbar $ids")
     }
-    suspend fun button() = withContext(Dispatchers.EDT) {
-      val window = ToolWindowManager.getInstance(project).getToolWindow("Cargo")
-      if (window?.isVisible != true) return@withContext null
-      val build = ActionManager.getInstance().getAction("Highplant.Build")
-      Window.getWindows().asSequence().filter { it.isShowing }.flatMap { components(it) }.filterIsInstance<ActionButton>()
-        .firstOrNull { it.action == build && it.isShowing && it.isEnabled && ActionToolbar.findToolbarBy(it)?.place != "Highplant.Targets" }
+  }
+
+  suspend fun clickBuild() {
+    withTimeout(60_000) {
+      while (!withContext(Dispatchers.EDT) {
+        val window = ToolWindowManager.getInstance(project).getToolWindow("Cargo")
+        if (window?.isVisible != true) return@withContext false
+        val build = ActionManager.getInstance().getAction("Highplant.Build")
+        val button = Window.getWindows().asSequence().filter { it.isShowing }.flatMap { components(it) }.filterIsInstance<ActionButton>()
+          .firstOrNull { it.action == build && it.isShowing && it.isEnabled && ActionToolbar.findToolbarBy(it)?.place != "Highplant.Targets" }
+          ?: return@withContext false
+        button.click()
+        true
+      }) delay(200)
     }
-    return withTimeout(60_000) {
-      var toolbar = button()
-      while (toolbar == null) {
-        delay(200)
-        toolbar = button()
-      }
-      log("Cargo is visible. Click the Build button on the main toolbar.")
-      toolbar
-    }
+    log("Clicked the Build button on the main toolbar with Cargo visible")
   }
 
   private fun checkScheme() {

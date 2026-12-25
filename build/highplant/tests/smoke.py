@@ -187,10 +187,15 @@ def smoke(root, edition):
         assert descriptor.find("actions/group[@id='Highplant.CargoToolbar']") is not None
         assert descriptor.find("actions/action[@id='Highplant.ExpandMacro']") is not None
         assert descriptor.find("extensions/codeInsight.lineMarkerProvider[@language='Rust']") is not None
+        toml = descriptor.find("depends[@config-file='highplant-toml.xml']")
+        assert toml.text == "org.toml.lang" and toml.get("optional") == "true"
+        extension = XML.fromstring(jar.read("META-INF/highplant-toml.xml"))
+        assert extension.find("extensions/codeInsight.lineMarkerProvider[@language='TOML']") is not None
         for item in ("icons/rust.svg", "icons/rust_dark.svg", "icons/featureOn.svg", "icons/featureOff.svg",
                      "icons/cargo.svg", "icons/targets.svg", "icons/targetBin.svg", "icons/targetLib.svg",
                      "icons/externalLinter.svg", "icons/cargoFormat.svg", "icons/cargoLock.svg",
                      "io/highplant/rust/RustParser.class", "io/highplant/rust/RustExpandMacro.class",
+                     "io/highplant/rust/CargoTomlMarker.class", "io/highplant/CargoRunEditor.class",
                      "colorSchemes/RustDefault.xml", "colorSchemes/RustDarcula.xml"):
           assert jar.getinfo(item).file_size > 0
       if edition == "cpp":
@@ -198,6 +203,7 @@ def smoke(root, edition):
         assert descriptor.find("actions/group[@id='Highplant.CargoToolbar']") is None
         assert descriptor.find("actions/action[@id='Highplant.ExpandMacro']") is None
         assert "io/highplant/rust/RustParser.class" not in jar.namelist()
+        assert "META-INF/highplant-toml.xml" not in jar.namelist()
       assert not any("/tests/" in path for path in jar.namelist())
   with tempfile.TemporaryDirectory() as tmp:
     options = Path(tmp) / "test.vmoptions"

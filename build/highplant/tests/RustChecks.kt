@@ -3,6 +3,7 @@ package io.highplant.tests
 
 import com.intellij.codeInsight.daemon.impl.HighlightInfo
 import com.intellij.codeInsight.intention.IntentionManager
+import com.intellij.execution.RunManager
 import com.intellij.ide.DataManager
 import com.intellij.ide.FileIconProvider
 import com.intellij.ide.structureView.TreeBasedStructureViewBuilder
@@ -30,6 +31,7 @@ import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.editor.colors.impl.AbstractColorsScheme
 import com.intellij.openapi.editor.colors.impl.EditorColorsSchemeImpl
 import com.intellij.openapi.editor.impl.DocumentMarkupModel
+import com.intellij.openapi.editor.markup.GutterIconRenderer
 import com.intellij.openapi.editor.markup.HighlighterLayer
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorOpenRequest
@@ -54,7 +56,6 @@ import com.intellij.psi.util.PsiTreeUtil
 import io.highplant.NativeLanguage
 import java.awt.Color
 import java.awt.Component
-import java.awt.Container
 import java.awt.Window
 import java.awt.event.MouseEvent
 import java.awt.event.WindowEvent
@@ -76,10 +77,7 @@ import org.eclipse.lsp4j.jsonrpc.messages.Either
 import org.jdom.Element
 
 internal class RustChecks(private val project: Project, private val file: VirtualFile, private val log: (String) -> Unit) {
-  private fun components(node: Component): Sequence<Component> = sequence {
-    yield(node)
-    if (node is Container) for (child in node.components) yieldAll(components(child))
-  }
+  private val cargo = CargoChecks(project, log)
 
   suspend fun checkProject(): ActionButton {
     val board = requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(file.toNioPath().parent.resolve("board/mod.rs")))
@@ -258,10 +256,45 @@ internal class RustChecks(private val project: Project, private val file: Virtua
     }
   }
 
-  private suspend fun waitForFeature(feature: String, enabled: Boolean, click: Boolean, inactive: String) {
+  private fun clickMarker(editor: Editor, marker: GutterIconRenderer) {
+    val action = requireNotNull(marker.clickAction)
+    val data = SimpleDataContext.builder().add(CommonDataKeys.PROJECT, project).build()
+    val mouse = MouseEvent(editor.gutter as Component, MouseEvent.MOUSE_CLICKED, System.currentTimeMillis(), 0, 1, 1, 1, false)
+    action.actionPerformed(AnActionEvent.createEvent(action, data, null, "HighplantTest", ActionUiKind.NONE, mouse))
+  }
+
+  private suspend fun clickManifestFeature(manifest: Path, title: String) {
+    val toml = requireNotNull(LocalFileSystem.getInstance().refreshAndFindFileByNioFile(manifest))
+    val manager = FileEditorManager.getInstance(project)
+    manager.openFile(toml, FileEditorOpenRequest.withFocus(true))
+    withTimeout(45_000) {
+      while (!withContext(Dispatchers.EDT) {
+        val editor = manager.selectedTextEditor ?: return@withContext false
+        val marks = DocumentMarkupModel.forDocument(editor.document, project, true).allHighlighters + editor.markupModel.allHighlighters
+        val marker = marks.mapNotNull { it.gutterIconRenderer }.firstOrNull { it.tooltipText?.startsWith(title) == true }
+                     ?: return@withContext false
+        clickMarker(editor, marker)
+        log("Cargo.toml gutter: $title")
+        true
+      }) delay(150)
+    }
+  }
+
+  private suspend fun waitForFeature(
+    feature: String,
+    enabled: Boolean,
+    click: Boolean,
+    inactive: String,
+    active: String? = null,
+    implied: String? = null,
+  ) {
     val editor = withContext(Dispatchers.EDT) { requireNotNull(FileEditorManager.getInstance(project).selectedTextEditor) }
     withTimeout(90_000) {
-      val wanted = if (enabled) "Disable $feature" else "Enable $feature"
+      val wanted = when {
+        implied != null -> "$feature is enabled by $implied"
+        enabled -> "Disable $feature"
+        else -> "Enable $feature"
+      }
       val type = if (enabled) "&str" else "u32"
       while (true) {
         val done = withContext(Dispatchers.EDT) {
@@ -270,21 +303,18 @@ internal class RustChecks(private val project: Project, private val file: Virtua
           val renderers = (marks + editor.markupModel.allHighlighters).distinct().mapNotNull { it.gutterIconRenderer }
           val switches = renderers.filter { it.tooltipText?.startsWith(wanted) == true }
           if (switches.size < 2) return@withContext false
-          if (feature == "no-battery" && (switches.size < 4 || renderers.none { "no-battery, sensor" in it.tooltipText.orEmpty() })) {
+          if (feature == "no-battery" && active == null &&
+              (switches.size < 4 || renderers.none { "no-battery, sensor" in it.tooltipText.orEmpty() })) {
             return@withContext false
           }
           val offset = doc.text.indexOf("let source") + "let source".length
           if (editor.inlayModel.getInlineElementsInRange(offset, offset).none { type in it.renderer.toString() }) return@withContext false
-          if (marks.none { it.textAttributesKey?.externalName == "HIGHPLANT_RUST_INACTIVE" &&
-                           it.layer > HighlighterLayer.WEAK_WARNING && it.layer < HighlighterLayer.WARNING &&
-                           doc.text.indexOf(inactive) in it.startOffset until it.endOffset }) return@withContext false
+          val dimmed = marks.filter { it.textAttributesKey?.externalName == "HIGHPLANT_RUST_INACTIVE" }
+          if (dimmed.none { it.layer > HighlighterLayer.WEAK_WARNING && it.layer < HighlighterLayer.WARNING &&
+                            doc.text.indexOf(inactive) in it.startOffset until it.endOffset }) return@withContext false
+          if (active != null && dimmed.any { doc.text.indexOf(active) in it.startOffset until it.endOffset }) return@withContext false
           log("Cargo feature $feature=$enabled, inferred $type, inactive $inactive")
-          if (click) {
-            val action = requireNotNull(switches.first().clickAction)
-            val data = SimpleDataContext.builder().add(CommonDataKeys.PROJECT, project).build()
-            val mouse = MouseEvent(editor.gutter as Component, MouseEvent.MOUSE_CLICKED, System.currentTimeMillis(), 0, 1, 1, 1, false)
-            action.actionPerformed(AnActionEvent.createEvent(action, data, null, "HighplantTest", ActionUiKind.NONE, mouse))
-          }
+          if (click) clickMarker(editor, switches.first())
           true
         }
         if (done) break
@@ -303,12 +333,14 @@ internal class RustChecks(private val project: Project, private val file: Virtua
     check(Files.readString(output) == "123 1000")
     waitFor(false, true)
     waitFor(true, false)
+    Files.writeString(output, "waiting for cargo run")
     run()
-    check(Files.readString(output) == "USB 0")
-    waitFor(true, true)
+    check(Files.readString(output) == "123 1000")
+    clickManifestFeature(root.resolve("Cargo.toml"), "Disable no-battery")
+    FileEditorManager.getInstance(project).openFile(file, FileEditorOpenRequest.withFocus(true))
     waitFor(false, false)
     check(Files.readString(root.resolve("Cargo.toml")) == manifest)
-    log("The gutter, rust-analyzer and cargo run used the same features without editing Cargo.toml")
+    log("Both gutters changed the analysis. Cargo kept its defaults and the manifest did not change.")
   }
 
   private suspend fun attach(manifest: Path, main: Path): VirtualFile {
@@ -325,7 +357,7 @@ internal class RustChecks(private val project: Project, private val file: Virtua
 
   suspend fun checkLinkedProject(
     select: suspend (String, Int, String?, Path?) -> Component,
-    invoke: suspend (String, Component) -> Unit,
+    invoke: suspend (String, Component?) -> Unit,
   ) {
     val base = Path.of(requireNotNull(project.basePath))
     val root = base.resolve("other tool")
@@ -363,13 +395,27 @@ internal class RustChecks(private val project: Project, private val file: Virtua
       .filter { it.state == LspServerState.Running }
     check(servers.size == 2)
     for (client in servers) check(client.descriptor.isSupportedFile(file) != client.descriptor.isSupportedFile(source))
-    val tree = select("hello", 4, "bin", main)
-    invoke("Run", tree)
-    check(Files.readString(root.resolve("selected.txt")) == "UART")
+    invoke("Run", select("hello", 4, "bin", main))
+    check(Files.readString(root.resolve("selected.txt")) == "123")
     check(Files.readString(base.resolve("selected.txt")) == "second")
+    val parent = cargo.save("Parent", "Cargo.toml", "hello · bin · hello")
+    val other = cargo.save("Other", "other tool/Cargo.toml", "hello · bin · hello", "external", noDefaults = true)
+    Files.writeString(base.resolve("mode.txt"), "waiting")
+    cargo.execute(parent)
+    check(Files.readString(base.resolve("mode.txt")) == "123 1000")
+    waitForFeature("external", true, true, "123")
+    waitForFeature("external", false, false, "UART")
     manager.openFile(file, FileEditorOpenRequest.withFocus(true))
     waitForFeature("no-battery", false, false, "pin: 0")
+    val command = cargo.execute(other)
+    check("--no-default-features" in command && "--features=external" in command)
+    check(Files.readString(root.resolve("selected.txt")) == "UART")
+    cargo.execute(parent)
     log("The two Cargo projects have separate analysis, features and outputs")
+    Files.writeString(manifest, Files.readString(manifest).replace("name = \"hello\"", "name = \"renamed\""))
+    LocalFileSystem.getInstance().refreshAndFindFileByNioFile(manifest)?.refresh(false, false)
+    val tree = select("renamed", 4, "bin", main)
+    cargo.checkRejected(other, "Cannot select a unique target")
     ApplicationManager.getApplication().invokeLater {
       val action = requireNotNull(ActionManager.getInstance().getAction("Highplant.Detach"))
       val context = DataManager.getInstance().getDataContext(tree)
@@ -388,14 +434,86 @@ internal class RustChecks(private val project: Project, private val file: Virtua
       }
     }
     select("hello", 2, "bin", file.toNioPath())
+    cargo.checkRejected(other, "not attached")
     check(Files.isRegularFile(manifest) && Files.isRegularFile(main))
     log("Detached the second Cargo project and kept its files")
-    if (System.getenv("HIGHPLANT_TEST_ARM") == "1") checkFirmware(base.resolve("firmware")) {
-      invoke("Build", select("controller", 3, "bin", it))
+    val arm = System.getenv("HIGHPLANT_TEST_ARM") == "1"
+    if (arm) checkFirmware(base.resolve("firmware")) { main ->
+      invoke("Build", main?.let { select("controller", 3, "bin", it) })
     }
+    checkForwardedFeature(base.resolve("forwarded"), if (arm) 5 else 4, select)
   }
 
-  private suspend fun checkFirmware(root: Path, build: suspend (Path) -> Unit) {
+  private suspend fun checkForwardedFeature(
+    root: Path,
+    count: Int,
+    select: suspend (String, Int, String?, Path?) -> Component,
+  ) {
+    val manifest = root.resolve("Cargo.toml")
+    val gauge = root.resolve("gauge/src/lib.rs")
+    Files.createDirectories(root.resolve("src"))
+    Files.createDirectories(gauge.parent)
+    Files.writeString(manifest, """
+      [package]
+      name = "firmware"
+      version = "0.1.0"
+      edition = "2021"
+      [workspace]
+      members = ["gauge"]
+      [dependencies]
+      gauge = { path = "gauge" }
+      [features]
+      default = ["board-usb"]
+      board-usb = ["gauge/no-battery"]
+    """.trimIndent())
+    Files.writeString(root.resolve("src/main.rs"), """
+      fn main() {
+          let mode = gauge::mode().to_string();
+          println!("{mode}");
+          std::fs::write("mode.txt", mode).unwrap();
+      }
+    """.trimIndent())
+    Files.writeString(root.resolve("gauge/Cargo.toml"), """
+      [package]
+      name = "gauge"
+      version = "0.1.0"
+      edition = "2021"
+      [features]
+      no-battery = []
+    """.trimIndent())
+    Files.writeString(gauge, """
+      #[cfg(feature = "no-battery")]
+      pub fn mode() -> &'static str { "USB_MODE" }
+      #[cfg(not(feature = "no-battery"))]
+      pub fn mode() -> u32 { 17 }
+      pub fn detect() {
+          let source = mode();
+          println!("{source}");
+      }
+    """.trimIndent())
+    val library = attach(manifest, gauge)
+    select("gauge", count, "lib", gauge)
+    val manager = FileEditorManager.getInstance(project)
+    manager.openFile(library, FileEditorOpenRequest.withFocus(true))
+    waitForFeature("no-battery", true, false, "17", "USB_MODE", "firmware/default")
+    clickManifestFeature(manifest, "Disable default")
+    manager.openFile(library, FileEditorOpenRequest.withFocus(true))
+    waitForFeature("no-battery", false, false, "USB_MODE", "17")
+    val firmware = cargo.save("Forwarded", "forwarded/Cargo.toml", "firmware · bin · firmware")
+    check("USB_MODE" in cargo.execute(firmware))
+    val result = root.resolve("mode.txt")
+    for (args in listOf("run -p firmware", "run --package=firmware", "cargo --offline run -pfirmware")) {
+      Files.writeString(result, "waiting")
+      cargo.command(library, args)
+      check(Files.readString(result) == "USB_MODE")
+    }
+    cargo.command(library, "run --package firmware --no-default-features")
+    check(Files.readString(result) == "17")
+    log("The dependency feature followed its parent. Only the inactive function was dim.")
+    manager.openFile(file, FileEditorOpenRequest.withFocus(true))
+  }
+
+  private suspend fun checkFirmware(root: Path, build: suspend (Path?) -> Unit) {
     val main = root.resolve("src/main.rs")
     val manifest = root.resolve("Cargo.toml")
     Files.createDirectories(main.parent)
@@ -436,24 +554,38 @@ internal class RustChecks(private val project: Project, private val file: Virtua
     val manager = FileEditorManager.getInstance(project)
     manager.openFile(source, FileEditorOpenRequest.withFocus(true))
     for (usb in listOf(false, true)) {
-      val active = if (usb) "USB_MODE" else "BAT_MODE"
       val inactive = if (usb) "BAT_MODE" else "USB_MODE"
       waitForFeature("usb", usb, false, inactive)
       build(main)
       val binary = Files.readAllBytes(root.resolve("target/thumbv6m-none-eabi/debug/controller"))
       check(binary[18].toInt() == 40 && binary[19].toInt() == 0)
       val text = binary.toString(Charsets.ISO_8859_1)
-      check(active in text && inactive !in text)
+      check("BAT_MODE" in text && "USB_MODE" !in text)
       withContext(Dispatchers.EDT) {
         val doc = requireNotNull(manager.selectedTextEditor).document
         val errors = DocumentMarkupModel.forDocument(doc, project, true).allHighlighters
           .mapNotNull { it.errorStripeTooltip as? HighlightInfo }.filter { it.severity == HighlightSeverity.ERROR }
         check(errors.isEmpty()) { errors.map { it.description } }
       }
-      log("Built ARM firmware with $active and no editor errors")
+      log("Built ARM firmware with BAT_MODE and no editor errors while the editor had usb=$usb")
       if (!usb) waitForFeature("usb", false, true, inactive)
     }
     manager.openFile(file, FileEditorOpenRequest.withFocus(true))
+    val config = cargo.save("ARM", "firmware/Cargo.toml", "controller · bin · controller", "usb")
+    cargo.execute(config, debug = true)
+    val runs = RunManager.getInstance(project)
+    val previous = runs.selectedConfiguration
+    withContext(Dispatchers.EDT) { runs.selectedConfiguration = config }
+    try {
+      build(null)
+      val binary = Files.readAllBytes(root.resolve("target/thumbv6m-none-eabi/debug/controller"))
+      val text = binary.toString(Charsets.ISO_8859_1)
+      check("USB_MODE" in text && "BAT_MODE" !in text)
+      log("The main build action used the saved ARM configuration and its explicit feature")
+    }
+    finally {
+      withContext(Dispatchers.EDT) { runs.selectedConfiguration = previous }
+    }
   }
 
   suspend fun checkMacros() {

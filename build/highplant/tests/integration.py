@@ -22,6 +22,9 @@ SAMPLES = {
 }
 
 
+NATIVE_PROBE_SOURCES = ("Probe.kt", "RustChecks.kt", "CargoChecks.kt")
+
+
 def compile_probe(cache, plugin, probe):
   sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
   from assemble import BASE, kotlin_compiler
@@ -29,7 +32,7 @@ def compile_probe(cache, plugin, probe):
   args = kotlin_compiler(cache)
   if plugin:
     args[args.index("-classpath") + 1] += os.pathsep + str(plugin)
-  sources = ["Probe.kt", "RustChecks.kt"] if plugin else ["LanguageProbe.kt"]
+  sources = NATIVE_PROBE_SOURCES if plugin else ["LanguageProbe.kt"]
   subprocess.run(args + [BASE / "tests" / source for source in sources] + ["-d", probe], check=True)
 
 
@@ -46,7 +49,7 @@ def check_editor(home, edition, work, tools, compiler_env=None):
       classes.append(home / f"plugins/{home.name}/lib/{home.name}.jar")
     classpath = os.pathsep.join(path.relative_to(home).as_posix() for path in classes)
     directory = Path(__file__).resolve().parent
-    sources = [directory / "Probe.kt", directory / "RustChecks.kt"] if native else [directory / "LanguageProbe.kt"]
+    sources = [directory / source for source in NATIVE_PROBE_SOURCES] if native else [directory / "LanguageProbe.kt"]
     subprocess.run([java, "-Xmx1900m", "--enable-native-access=ALL-UNNAMED", "--sun-misc-unsafe-memory-access=allow",
                     f"-Dkotlin.home={compiler}", "-jar", compiler / "lib/kotlin-compiler.jar",
                     "-jvm-target", "21", "-classpath", classpath, *sources, "-d", probe],

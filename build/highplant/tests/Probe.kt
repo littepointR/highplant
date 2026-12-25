@@ -276,7 +276,8 @@ class Probe : ProjectActivity {
             check(target == item)
             log("Target $target")
           }
-          action.actionPerformed(AnActionEvent.createEvent(action, context, null, "HighplantTest", ActionUiKind.NONE, null))
+          val place = if (selected != null && rust) "Highplant.CargoContext" else "HighplantTest"
+          action.actionPerformed(AnActionEvent.createEvent(action, context, null, place, ActionUiKind.NONE, null))
         }
         log("Invoked $id")
         existing

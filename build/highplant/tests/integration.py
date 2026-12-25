@@ -23,6 +23,7 @@ SAMPLES = {
 
 
 NATIVE_PROBE_SOURCES = ("Probe.kt", "RustChecks.kt", "CargoChecks.kt", "LaunchChecks.kt")
+TEST_RUNNER_MODULES = ("intellij.platform.testRunner", "intellij.platform.smRunner")
 
 
 def compile_probe(cache, plugin, probe):
@@ -47,6 +48,8 @@ def check_editor(home, edition, work, tools, compiler_env=None):
     classes = sorted((home / "lib").glob("*.jar"))
     if native:
       classes.append(home / f"plugins/{home.name}/lib/{home.name}.jar")
+      runner = home / "plugins/platform-testRunner-plugin/lib/modules"
+      classes.extend(runner / f"{name}.jar" for name in TEST_RUNNER_MODULES)
     classpath = os.pathsep.join(path.relative_to(home).as_posix() for path in classes)
     directory = Path(__file__).resolve().parent
     sources = [directory / source for source in NATIVE_PROBE_SOURCES] if native else [directory / "LanguageProbe.kt"]
@@ -196,10 +199,8 @@ def run_probe(home, edition, language, probe, work, compiler_env=None):
   modules = ""
   if edition in NATIVE:
     dependency, activity = f"io.highplant.{edition}", "Probe"
-    modules = """<dependencies>
-        <module name="intellij.platform.testRunner"/>
-        <module name="intellij.platform.smRunner"/>
-      </dependencies>"""
+    dependencies = "".join(f'<module name="{module}"/>' for module in TEST_RUNNER_MODULES)
+    modules = f"<dependencies>{dependencies}</dependencies>"
     listener = """<applicationListeners>
         <listener class="io.highplant.tests.CloseProbe" topic="com.intellij.openapi.project.ProjectCloseListener"/>
       </applicationListeners>"""

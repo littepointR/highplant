@@ -33,11 +33,13 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectCloseListener
 import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.startup.ProjectActivity
+import com.intellij.openapi.ui.popup.Balloon
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.wm.ToolWindowManager
+import com.intellij.openapi.wm.WindowManager
 import com.intellij.platform.lsp.api.LspClient
 import com.intellij.platform.lsp.api.LspClientManager
 import com.intellij.platform.lsp.api.LspClientManagerListener
@@ -63,6 +65,7 @@ import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.time.Instant
 import java.util.concurrent.ConcurrentLinkedQueue
+import javax.swing.JComponent
 import javax.swing.JList
 import javax.swing.JTree
 import javax.swing.tree.DefaultMutableTreeNode
@@ -99,8 +102,15 @@ class Probe : ProjectActivity {
     if (project.basePath?.let { Path.of(it) } != root) return
     try {
       withTimeout(450_000) { runProbe(project, root) }
-      log("SUCCESS")
       val app = ApplicationManager.getApplication()
+      val closed = withContext(Dispatchers.EDT) {
+        val pane = WindowManager.getInstance().getFrame(project)?.layeredPane
+        val balloons = pane?.components.orEmpty().mapNotNull { (it as? JComponent)?.getClientProperty(Balloon.KEY) as? Balloon }
+        balloons.forEach { it.hideImmediately() }
+        balloons.size
+      }
+      log("Closed $closed balloons before shutdown")
+      log("SUCCESS")
       app.invokeLater { app.exit(false, true, false) }
     }
     catch (error: Throwable) {
